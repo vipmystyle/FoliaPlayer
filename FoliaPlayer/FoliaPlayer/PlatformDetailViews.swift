@@ -251,13 +251,18 @@ struct SpotifyView: View {
 
     var body: some View {
         List {
-            Section("配置") {
+            Section("授权登录") {
+                Text("Spotify 没有扫码登录给第三方 App，用官方网页授权登录。首次需要先在高级设置里填一次你自己的 Client ID（免费，Spotify 官方要求）。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                DisclosureGroup("高级设置（Client ID）") {
                 TextField("你的 Spotify Client ID", text: $clientID)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
                 Text("在 developer.spotify.com 建一个应用，把 Redirect URI 设为 foliaplayer://spotify-callback，再把 Client ID 填到这里。Client ID 与登录令牌只存本机钥匙串。")
                     .font(.caption)
                     .foregroundColor(.secondary)
+                }
                 if SpotifyService.isLoggedIn {
                     Button("退出 Spotify 登录", role: .destructive) {
                         SpotifyService.logout()
@@ -265,7 +270,7 @@ struct SpotifyView: View {
                         statusText = "已退出登录。"
                     }
                 } else {
-                    Button(isLoading ? "登录中…" : "登录 Spotify") { login() }
+                    Button(isLoading ? "登录中…" : "授权登录 Spotify") { login() }
                         .disabled(isLoading)
                 }
                 if let statusText = statusText {
@@ -364,7 +369,11 @@ struct YouTubeView: View {
 
     var body: some View {
         List {
-            Section("配置") {
+            Section("授权登录") {
+                Text("YouTube Music 没有扫码登录给第三方 App，也没有官方 API。读你的播放列表需要在高级设置里填一次你自己的 Google 凭证（免费，Google 官方要求）；只想导入公开歌单也需要 API Key。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                DisclosureGroup("高级设置（API Key / 令牌）") {
                 SecureField("YouTube Data API Key", text: $apiKey)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
@@ -377,9 +386,10 @@ struct YouTubeView: View {
                     statusText = "凭证已保存到本机钥匙串。"
                     errorText = nil
                 }
-                Text("YouTube Music 没有官方 API，这里用 YouTube Data API v3 读播放列表（YouTube Music 歌单与 YouTube 播放列表互通）。在 Google Cloud 控制台启用 YouTube Data API v3 后创建 API Key；读「我的播放列表」还需要 OAuth 令牌。凭证只存本机钥匙串。")
+                Text("在 Google Cloud 控制台启用 YouTube Data API v3 后创建 API Key；读「我的播放列表」还需要 OAuth 令牌。凭证只存本机钥匙串。")
                     .font(.caption)
                     .foregroundColor(.secondary)
+                }
                 if let statusText = statusText {
                     Text(statusText).font(.caption).foregroundColor(.green)
                 }

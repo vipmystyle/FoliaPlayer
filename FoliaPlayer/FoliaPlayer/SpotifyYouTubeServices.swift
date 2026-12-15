@@ -314,6 +314,11 @@ enum YouTubeService {
         set { saveOrDelete(newValue, key: CredentialKeys.youtubeOAuthToken) }
     }
 
+    static func clearCredentials() {
+        apiKey = nil
+        oauthToken = nil
+    }
+
     private static func saveOrDelete(_ value: String?, key: String) {
         if let value = value, !value.isEmpty {
             KeychainStore.save(value, for: key)

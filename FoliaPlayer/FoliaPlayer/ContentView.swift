@@ -20,6 +20,9 @@ struct ContentView: View {
                 FavoritesView()
                     .tabItem { Label("收藏", systemImage: "heart") }
                     .tag(3)
+                SettingsView()
+                    .tabItem { Label("设置", systemImage: "gearshape") }
+                    .tag(4)
             }
             if player.currentTrack != nil {
                 MiniPlayerView(showNowPlaying: $showNowPlaying)
@@ -125,7 +128,9 @@ struct MiniPlayerView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title).font(.subheadline).lineLimit(1)
                     if player.matchingTrackID == track.id {
-                        Text("正在跨平台匹配可播放版本…").font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        Text("正在获取播放地址…").font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    } else if let notice = player.playbackNotice {
+                        Text(notice).font(.caption).foregroundColor(.orange).lineLimit(2)
                     } else if let matchError = player.matchErrorText {
                         Text(matchError).font(.caption).foregroundColor(.orange).lineLimit(2)
                     } else {

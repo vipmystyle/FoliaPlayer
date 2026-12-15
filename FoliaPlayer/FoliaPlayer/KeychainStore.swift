@@ -53,4 +53,38 @@ enum CredentialKeys {
     static let spotifyTokenExpiry = "spotify.tokenExpiry"
     static let youtubeAPIKey = "youtube.apiKey"
     static let youtubeOAuthToken = "youtube.oauthToken"
+    // 扫码登录平台的令牌（Cookie 另存于 PlatformSession）
+    static let neteaseUserID = "netease.userID"
+    static let qqMusicKey = "qq.musicKey"
+    static let qqUin = "qq.uin"
+    static let kugouToken = "kugou.token"
+    static let kugouUserID = "kugou.userID"
+    static let bilibiliMid = "bilibili.mid"
+
+    /// 某平台全部钥匙串键名（退出登录 / 清除全部数据时使用）。
+    static func allKeys(for platform: PlatformKind) -> [String] {
+        switch platform {
+        case .netease: return [neteaseUserID]
+        case .qq: return [qqMusicKey, qqUin, "qq.credentials"]
+        case .kugou: return [kugouToken, kugouUserID, "kugou.clientMid", "kugou.clientUUID", "kugou.clientDev", "kugou.dfid"]
+        case .bilibili: return [bilibiliMid]
+        case .spotify:
+            return [spotifyClientID, spotifyAccessToken, spotifyRefreshToken, spotifyTokenExpiry]
+        case .youtubeMusic: return [youtubeAPIKey, youtubeOAuthToken]
+        case .navidrome: return [subsonicPassword]
+        case .jellyfin: return [jellyfinPassword, jellyfinToken]
+        default: return []
+        }
+    }
+
+    /// 全部平台的钥匙串键名（含扫码 Cookie 与登录标记）。
+    static var everyKey: [String] {
+        var keys: [String] = []
+        for platform in PlatformKind.allCases {
+            keys += allKeys(for: platform)
+            keys.append("qrlogin.\(platform.rawValue).cookies")
+            keys.append("qrlogin.\(platform.rawValue).loggedIn")
+        }
+        return keys
+    }
 }

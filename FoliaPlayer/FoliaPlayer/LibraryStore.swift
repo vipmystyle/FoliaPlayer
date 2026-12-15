@@ -49,6 +49,13 @@ final class LibraryStore: ObservableObject {
         save(favorites, "favorites.json")
     }
 
+    func clearFavoritesAndRecent() {
+        favorites = []
+        recent = []
+        save(favorites, "favorites.json")
+        save(recent, "recent.json")
+    }
+
     func addRecent(_ track: Track) {
         recent.removeAll { $0.id == track.id }
         recent.insert(track, at: 0)

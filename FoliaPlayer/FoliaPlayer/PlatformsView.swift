@@ -7,13 +7,36 @@ struct PlatformsView: View {
     var body: some View {
         NavigationView {
             List {
-                Section("我的平台（账号接入）") {
-                    NavigationLink(destination: SubsonicView()) {
-                        platformRow(.navidrome, status: SubsonicService.isConfigured ? "已配置" : "未配置")
+                Section {
+                    HStack(spacing: 14) {
+                        AppIconView(size: 56)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("扫码登录，听你的歌单")
+                                .font(.headline)
+                            Text("点平台 → 扫码 → 个人歌单与收藏自动出现。登录信息只存本机，不收集个人信息。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
-                    NavigationLink(destination: JellyfinView()) {
-                        platformRow(.jellyfin, status: JellyfinService.isConfigured ? "已配置" : "未配置")
+                    .padding(.vertical, 4)
+                }
+
+                Section("扫码登录（推荐）") {
+                    NavigationLink(destination: NetEaseView()) {
+                        platformRow(.netease, status: PlatformAccount.statusText(.netease))
                     }
+                    NavigationLink(destination: QQMusicView()) {
+                        platformRow(.qq, status: PlatformAccount.statusText(.qq))
+                    }
+                    NavigationLink(destination: KugouView()) {
+                        platformRow(.kugou, status: PlatformAccount.statusText(.kugou))
+                    }
+                    NavigationLink(destination: BilibiliView()) {
+                        platformRow(.bilibili, status: PlatformAccount.statusText(.bilibili))
+                    }
+                }
+
+                Section("授权登录 / 直接可用") {
                     NavigationLink(destination: SpotifyView()) {
                         platformRow(.spotify, status: SpotifyService.isLoggedIn ? "已登录" : "未登录")
                     }
@@ -23,24 +46,46 @@ struct PlatformsView: View {
                     NavigationLink(destination: DeezerSearchView()) {
                         platformRow(.deezer, status: "可直接搜索")
                     }
+                    Button {
+                        selectedTab = 0
+                    } label: {
+                        platformRow(.appleMusic, status: "去在线页")
+                    }
+                    Button {
+                        selectedTab = 0
+                    } label: {
+                        platformRow(.audius, status: "去在线页")
+                    }
+                    Button {
+                        selectedTab = 2
+                    } label: {
+                        platformRow(.local, status: "去本地页")
+                    }
                 }
 
-                Section("公开歌单导入（跨平台匹配播放）") {
-                    ForEach([PlatformKind.netease, .qq, .kugou, .migu, .bilibili], id: \.id) { kind in
+                Section("自建音乐服务器") {
+                    NavigationLink(destination: SubsonicView()) {
+                        platformRow(.navidrome, status: SubsonicService.isConfigured ? "已配置" : "未配置")
+                    }
+                    NavigationLink(destination: JellyfinView()) {
+                        platformRow(.jellyfin, status: JellyfinService.isConfigured ? "已配置" : "未配置")
+                    }
+                }
+
+                Section("其他平台（链接 / 手动导入）") {
+                    ForEach([PlatformKind.migu, .soda, .soundcloud, .tidal], id: \.id) { kind in
                         NavigationLink(destination: ImportPlaylistView(platform: kind)) {
-                            platformRow(kind, status: "粘贴链接导入")
+                            platformRow(kind, status: "导入歌单")
                         }
                     }
-                    ForEach([PlatformKind.soda, .soundcloud, .tidal], id: \.id) { kind in
-                        NavigationLink(destination: ImportPlaylistView(platform: kind)) {
-                            platformRow(kind, status: "手动粘贴导入")
-                        }
-                    }
+                    Text("咪咕 / 汽水 / SoundCloud / TIDAL 暂无可靠的个人扫码登录方式，先用导入歌单，点歌跨平台匹配播放。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
 
                 Section("已导入歌单") {
                     if importedStore.playlists.isEmpty {
-                        Text("还没有导入的歌单。把网易云 / QQ 等平台的公开歌单链接粘贴进来即可。")
+                        Text("还没有导入的歌单。扫码登录的平台不需要导入，这里是兜底导入的歌单。")
                             .foregroundColor(.secondary)
                             .font(.subheadline)
                     } else {
@@ -60,35 +105,11 @@ struct PlatformsView: View {
                     }
                 }
 
-                Section("已接入（现有功能）") {
-                    Button {
-                        selectedTab = 0
-                    } label: {
-                        platformRow(.appleMusic, status: "去在线页")
-                    }
-                    Button {
-                        selectedTab = 0
-                    } label: {
-                        platformRow(.audius, status: "去在线页")
-                    }
-                    Button {
-                        selectedTab = 2
-                    } label: {
-                        platformRow(.local, status: "去本地页")
-                    }
-                }
-
-                Section("全部平台一览") {
-                    ForEach(PlatformKind.allCases) { kind in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Label(kind.name, systemImage: kind.icon)
-                                .font(.subheadline)
-                            Text(kind.integrationNote)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.vertical, 2)
-                    }
+                Section {
+                    Label("不收集任何手机个人信息：无统计、无广告、无追踪，登录只存本机钥匙串。",
+                          systemImage: "lock.shield")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
             .listStyle(.insetGrouped)

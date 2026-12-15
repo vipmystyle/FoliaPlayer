@@ -226,6 +226,16 @@ def main():
     with open(OUT, "wb") as f:
         f.write(png)
     print("Wrote", os.path.normpath(OUT), len(png), "bytes")
+    # 同一张图也作为 App 内展示的 AboutIcon（设置页 / 平台页头部）
+    about_out = os.path.join(
+        os.path.dirname(os.path.dirname(OUT)),
+        "AboutIcon.imageset",
+        "AboutIcon1024.png",
+    )
+    os.makedirs(os.path.dirname(about_out), exist_ok=True)
+    with open(about_out, "wb") as f:
+        f.write(png)
+    print("Wrote", os.path.normpath(about_out), len(png), "bytes")
 
 
 if __name__ == "__main__":

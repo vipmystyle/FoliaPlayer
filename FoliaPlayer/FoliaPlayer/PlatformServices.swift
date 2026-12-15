@@ -231,14 +231,29 @@ enum SubsonicService {
             artist: song.artist ?? "未知歌手",
             album: song.album,
             artworkURL: song.coverArt.flatMap { coverArtURL(id: $0) },
-            streamURL: streamURL(id: id),
             duration: song.duration.map { Double($0) },
-            source: "subsonic"
+            source: "subsonic",
+            resolveKey: "subsonic:\(id)"
         )
     }
 
     static func streamURL(id: String) -> String? {
-        (try? endpoint("stream", extra: [URLQueryItem(name: "id", value: id)]))?.absoluteString
+        streamURL(id: id, quality: AppSettings.shared.currentQuality)
+    }
+
+    static func streamURL(id: String, quality: AudioQuality) -> String? {
+        var extra = [URLQueryItem(name: "id", value: id)]
+        switch quality {
+        case .standard:
+            extra.append(URLQueryItem(name: "maxBitRate", value: "128"))
+            extra.append(URLQueryItem(name: "format", value: "mp3"))
+        case .high, .auto:
+            extra.append(URLQueryItem(name: "maxBitRate", value: "320"))
+            extra.append(URLQueryItem(name: "format", value: "mp3"))
+        case .lossless:
+            extra.append(URLQueryItem(name: "format", value: "raw"))
+        }
+        return (try? endpoint("stream", extra: extra))?.absoluteString
     }
 
     static func coverArtURL(id: String) -> String? {
@@ -272,7 +287,7 @@ enum JellyfinService {
     }
 
     private static var authHeader: String {
-        "MediaBrowser Client=\"FoliaPlayer\", Device=\"iOS\", DeviceId=\"foliaplayer\", Version=\"1.1.0\""
+        "MediaBrowser Client=\"FoliaPlayer\", Device=\"iOS\", DeviceId=\"foliaplayer\", Version=\"1.2.0\""
     }
 
     private struct AuthResponse: Decodable {
@@ -397,19 +412,32 @@ enum JellyfinService {
             artist: artist,
             album: item.Album,
             artworkURL: artworkURL(itemID: id),
-            streamURL: streamURL(itemID: id),
             duration: item.RunTimeTicks.map { Double($0) / 10_000_000.0 },
-            source: "jellyfin"
+            source: "jellyfin",
+            resolveKey: "jellyfin:\(id)"
         )
     }
 
     static func streamURL(itemID: String) -> String? {
+        streamURL(itemID: itemID, quality: AppSettings.shared.currentQuality)
+    }
+
+    static func streamURL(itemID: String, quality: AudioQuality) -> String? {
         let base = PlatformHTTP.normalizedBaseURL(serverURL)
         guard let token = KeychainStore.load(CredentialKeys.jellyfinToken) else { return nil }
-        return PlatformHTTP.makeURL(base: base, path: "/Audio/\(itemID)/stream", query: [
-            URLQueryItem(name: "static", value: "true"),
-            URLQueryItem(name: "api_key", value: token)
-        ])?.absoluteString
+        switch quality {
+        case .lossless:
+            return PlatformHTTP.makeURL(base: base, path: "/Audio/\(itemID)/stream", query: [
+                URLQueryItem(name: "static", value: "true"),
+                URLQueryItem(name: "api_key", value: token)
+            ])?.absoluteString
+        case .standard, .high, .auto:
+            let bitrate = quality == .standard ? "128000" : "320000"
+            return PlatformHTTP.makeURL(base: base, path: "/Audio/\(itemID)/stream.mp3", query: [
+                URLQueryItem(name: "MaxStreamingBitrate", value: bitrate),
+                URLQueryItem(name: "api_key", value: token)
+            ])?.absoluteString
+        }
     }
 
     static func artworkURL(itemID: String) -> String? {

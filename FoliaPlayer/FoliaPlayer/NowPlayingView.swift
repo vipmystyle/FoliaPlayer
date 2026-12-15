@@ -5,7 +5,7 @@ struct NowPlayingView: View {
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var theme: LyricsTheme = .flow
+    @ObservedObject private var settings = AppSettings.shared
     @State private var showQueue = false
     @State private var scrubbing = false
     @State private var scrubValue: Double = 0
@@ -98,7 +98,7 @@ struct NowPlayingView: View {
                 .foregroundColor(.white.opacity(0.8))
             Spacer()
             Menu {
-                Picker("歌词主题", selection: $theme) {
+                Picker("歌词主题", selection: $settings.lyricsTheme) {
                     ForEach(LyricsTheme.allCases, id: \.self) { t in
                         Text(t.rawValue).tag(t)
                     }
@@ -109,7 +109,7 @@ struct NowPlayingView: View {
                 Button("歌词偏移清零") { player.lyricOffset = 0 }
                 Divider()
                 ForEach([Float(0.75), Float(1.0), Float(1.25), Float(1.5), Float(2.0)], id: \.self) { r in
-                    Button("倍速 \(String(format: "%.2g", r))x") { player.setRate(r) }
+                    Button("倍速 \(String(format: "%.2g", r))x") { player.setRate(r); settings.playbackRate = r }
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")
@@ -158,7 +158,7 @@ struct NowPlayingView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                switch theme {
+                switch settings.lyricsTheme {
                 case .flow:
                     scrollingLyrics(karaoke: false)
                 case .karaoke:

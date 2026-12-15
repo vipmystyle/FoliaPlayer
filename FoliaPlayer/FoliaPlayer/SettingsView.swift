@@ -1,0 +1,420 @@
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject var player: PlayerManager
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var importedStore: ImportedPlaylistStore
+    @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var network = NetworkMonitor.shared
+
+    @State private var confirmClearLogin = false
+    @State private var confirmClearImported = false
+    @State private var confirmClearFavorites = false
+    @State private var cacheText = "计算中…"
+    @State private var refreshToken = 0
+
+    private var appVersion: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3"
+        return "v\(version)（\(build)）"
+    }
+
+    var body: some View {
+        NavigationView {
+            List {
+                headerSection
+                accountSection
+                qualitySection
+                enhancementSection
+                playbackSection
+                lyricsSection
+                appearanceSection
+                storageSection
+                privacySection
+                aboutSection
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("设置")
+            .onAppear { updateCacheText() }
+            .id(refreshToken)
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    // MARK: 头部（应用图标）
+
+    private var headerSection: some View {
+        Section {
+            HStack(spacing: 16) {
+                AppIconView(size: 68)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("沉浸音乐 FoliaPlayer")
+                        .font(.headline)
+                    Text("扫码登录各平台 · 个人歌单与收藏 · 沉浸歌词")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Text(appVersion)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    // MARK: 账号管理
+
+    private var accountSection: some View {
+        Section("平台账号") {
+            ForEach([PlatformKind.netease, .qq, .kugou, .bilibili, .spotify, .youtubeMusic,
+                     .navidrome, .jellyfin], id: \.id) { kind in
+                HStack {
+                    Label(kind.name, systemImage: kind.icon)
+                    Spacer()
+                    Text(accountStatus(kind))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    if isLoggedIn(kind) {
+                        Button("退出") { logout(kind) }
+                            .font(.caption)
+                            .foregroundColor(.red)
+                    }
+                }
+            }
+            Text("登录和退出都在「平台」页操作。退出后会删除这台设备上保存的该平台登录信息。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    private func isLoggedIn(_ kind: PlatformKind) -> Bool {
+        switch kind {
+        case .spotify: return SpotifyService.isLoggedIn
+        case .youtubeMusic:
+            return YouTubeService.apiKey != nil || YouTubeService.oauthToken != nil
+        case .navidrome: return SubsonicService.isConfigured
+        case .jellyfin: return JellyfinService.isConfigured
+        default: return PlatformAccount.isLoggedIn(kind)
+        }
+    }
+
+    private func accountStatus(_ kind: PlatformKind) -> String {
+        switch kind {
+        case .spotify: return SpotifyService.isLoggedIn ? "已登录" : "未登录"
+        case .youtubeMusic: return isLoggedIn(kind) ? "已配置" : "未配置"
+        case .navidrome, .jellyfin: return isLoggedIn(kind) ? "已配置" : "未配置"
+        default: return PlatformAccount.statusText(kind)
+        }
+    }
+
+    private func logout(_ kind: PlatformKind) {
+        switch kind {
+        case .qq: QQMusicService.logout()
+        case .netease: NetEaseService.logout()
+        case .kugou: KugouService.logout()
+        case .bilibili: BilibiliService.logout()
+        case .spotify:
+            SpotifyService.logout()
+            PlatformAccount.logout(.spotify)
+        case .youtubeMusic:
+            YouTubeService.clearCredentials()
+            PlatformAccount.logout(.youtubeMusic)
+        case .navidrome:
+            KeychainStore.delete(CredentialKeys.subsonicPassword)
+            PlatformAccount.logout(.navidrome)
+        case .jellyfin:
+            KeychainStore.delete(CredentialKeys.jellyfinPassword)
+            KeychainStore.delete(CredentialKeys.jellyfinToken)
+            PlatformAccount.logout(.jellyfin)
+        default:
+            PlatformAccount.logout(kind)
+        }
+        refreshToken += 1
+    }
+
+    // MARK: 音质
+
+    private var qualitySection: some View {
+        Section("播放音质") {
+            Picker("Wi-Fi 时", selection: $settings.wifiQuality) {
+                ForEach(AudioQuality.allCases) { quality in
+                    Text(quality.rawValue).tag(quality)
+                }
+            }
+            Picker("移动网络时", selection: $settings.cellularQuality) {
+                ForEach(AudioQuality.allCases) { quality in
+                    Text(quality.rawValue).tag(quality)
+                }
+            }
+            HStack {
+                Text("当前生效")
+                Spacer()
+                Text(settings.currentQualityDescription)
+                    .foregroundColor(.secondary)
+            }
+            Text("音质越高越费流量。实际能播多高取决于你的平台账号权益（例如是否开通会员）；没有权益时会自动降到能播的档位并提示你。Deezer / Apple 试听固定为试听音质。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    // MARK: 音质优化
+
+    private var enhancementSection: some View {
+        Section("音质优化") {
+            Picker("均衡器", selection: $settings.eqPreset) {
+                ForEach(EQPreset.allCases) { preset in
+                    Text(preset.rawValue).tag(preset)
+                }
+            }
+            Toggle("响度均衡", isOn: $settings.loudnessNormalization)
+            Text("均衡器在本机实时处理声音（低音/人声/高音等预设）；响度均衡让不同歌曲音量更接近，不再忽大忽小。处理只在你的设备上进行。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+
+    // MARK: 播放
+
+    private var playbackSection: some View {
+        Section("播放") {
+            HStack {
+                Text("播放速度")
+                Spacer()
+                Text(String(format: "%.2gx", settings.playbackRate))
+                    .foregroundColor(.secondary)
+            }
+            Slider(value: Binding(
+                get: { Double(settings.playbackRate) },
+                set: { newValue in
+                    settings.playbackRate = Float(newValue)
+                    player.setRate(Float(newValue))
+                }
+            ), in: 0.75...2.0, step: 0.05)
+
+            HStack {
+                Text("切歌淡入淡出")
+                Spacer()
+                Text(settings.crossfadeSeconds < 0.5 ? "关闭"
+                     : String(format: "%.0f 秒", settings.crossfadeSeconds))
+                    .foregroundColor(.secondary)
+            }
+            Slider(value: $settings.crossfadeSeconds, in: 0...8, step: 1)
+
+            Picker("睡眠定时", selection: Binding(
+                get: { player.sleepTimerMinutes },
+                set: { player.setSleepTimer(minutes: $0) }
+            )) {
+                Text("关闭").tag(0)
+                Text("15 分钟").tag(15)
+                Text("30 分钟").tag(30)
+                Text("45 分钟").tag(45)
+                Text("60 分钟").tag(60)
+            }
+            if player.sleepTimerMinutes > 0 {
+                Text("将在 \(player.sleepTimerMinutes) 分钟后停止播放。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    // MARK: 歌词
+
+    private var lyricsSection: some View {
+        Section("歌词") {
+            Picker("歌词主题", selection: $settings.lyricsTheme) {
+                ForEach(LyricsTheme.allCases, id: \.self) { theme in
+                    Text(theme.rawValue).tag(theme)
+                }
+            }
+            HStack {
+                Text("歌词偏移")
+                Spacer()
+                Text(String(format: "%+.1f 秒", player.lyricOffset))
+                    .foregroundColor(.secondary)
+            }
+            HStack {
+                Button("提前 0.5 秒") { player.lyricOffset += 0.5 }
+                Spacer()
+                Button("清零") { player.lyricOffset = 0 }
+                Spacer()
+                Button("延后 0.5 秒") { player.lyricOffset -= 0.5 }
+            }
+            .font(.subheadline)
+        }
+    }
+
+    // MARK: 外观
+
+    private var appearanceSection: some View {
+        Section("外观") {
+            Picker("显示模式", selection: $settings.appearance) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+        }
+    }
+
+    // MARK: 存储
+
+    private var storageSection: some View {
+        Section("存储与数据") {
+            HStack {
+                Text("网络缓存")
+                Spacer()
+                Text(cacheText).foregroundColor(.secondary)
+            }
+            Button("清除网络缓存") {
+                URLCache.shared.removeAllCachedResponses()
+                updateCacheText()
+            }
+            Button("清除导入的歌单", role: .destructive) {
+                confirmClearImported = true
+            }
+            Button("清除收藏与最近播放", role: .destructive) {
+                confirmClearFavorites = true
+            }
+            Button("清除全部登录数据", role: .destructive) {
+                confirmClearLogin = true
+            }
+            Text("本地导入的音乐文件不会被上面这些操作删除。清除全部登录数据后，各平台需要重新扫码登录。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .confirmationDialog("确定清除全部登录数据？各平台需要重新扫码登录。",
+                            isPresented: $confirmClearLogin, titleVisibility: .visible) {
+            Button("清除全部登录数据", role: .destructive) { clearAllLoginData() }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("确定清除全部导入的歌单？",
+                            isPresented: $confirmClearImported, titleVisibility: .visible) {
+            Button("清除", role: .destructive) { importedStore.clearAll() }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("确定清除收藏与最近播放？",
+                            isPresented: $confirmClearFavorites, titleVisibility: .visible) {
+            Button("清除", role: .destructive) { library.clearFavoritesAndRecent() }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func clearAllLoginData() {
+        for kind in PlatformKind.allCases {
+            logout(kind)
+        }
+        for key in CredentialKeys.everyKey {
+            KeychainStore.delete(key)
+        }
+        refreshToken += 1
+    }
+
+    private func updateCacheText() {
+        let bytes = URLCache.shared.currentDiskUsage
+        cacheText = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    // MARK: 隐私
+
+    private var privacySection: some View {
+        Section("隐私") {
+            NavigationLink(destination: PrivacyView()) {
+                Label("隐私说明（不收集个人信息）", systemImage: "lock.shield")
+            }
+        }
+    }
+
+    // MARK: 关于
+
+    private var aboutSection: some View {
+        Section("关于") {
+            HStack {
+                Text("版本")
+                Spacer()
+                Text(appVersion).foregroundColor(.secondary)
+            }
+            NavigationLink(destination: ChangelogView()) {
+                Label("版本更新说明", systemImage: "list.bullet.rectangle")
+            }
+            Text("沉浸式歌词音乐播放器。扫码登录网易云 / QQ / 酷狗 / Bilibili 等平台，获取你的个人歌单与收藏，按账号权益播放。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+}
+
+// MARK: - 隐私说明页
+
+struct PrivacyView: View {
+    var body: some View {
+        List {
+            Section {
+                HStack(spacing: 14) {
+                    AppIconView(size: 52)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("不收集你的任何个人信息").font(.headline)
+                        Text("这是本 App 的硬性原则。").font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+            Section("我们不做的事") {
+                Label("不收集姓名、手机号、通讯录、照片、位置", systemImage: "person.crop.circle.badge.xmark")
+                Label("不读取设备标识，不做广告与行为追踪", systemImage: "eye.slash")
+                Label("不内置任何统计 / 广告 / 第三方 SDK", systemImage: "chart.bar.xaxis")
+                Label("不申请相机、麦克风、通讯录、位置等权限", systemImage: "hand.raised")
+                Label("没有我们的服务器，不经任何第三方中转", systemImage: "server.rack")
+            }
+            Section("登录信息怎么保存") {
+                Text("扫码登录后，平台返回的登录信息（Cookie / 令牌）只保存在这台设备的钥匙串（Keychain）里，App 直接与各平台官方服务器通信。在「设置 → 清除全部登录数据」可一键全部删除。")
+                    .font(.subheadline)
+                Text("歌单、收藏、设置等数据只保存在本机。网络请求只发往你主动选择的平台，以及 Apple / Audius / LRCLIB（歌词）等播放所需服务。")
+                    .font(.subheadline)
+            }
+            Section("说明") {
+                Text("各平台账号权益（会员、音质、曲库）由平台决定，本 App 只播放平台按你的账号返回的地址，不绕过会员与版权限制。")
+                    .font(.subheadline)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("隐私说明")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - 版本更新说明页
+
+struct ChangelogView: View {
+    var body: some View {
+        List {
+            Section("v1.2.0 — 扫码登录版") {
+                changelogRow("扫码登录", "网易云 / QQ（微信扫码）/ 酷狗 / Bilibili 点开平台即可扫码登录，自动获取个人歌单与「我喜欢」收藏，点歌按账号权益播放。")
+                changelogRow("更简单", "不再需要填 API 密钥等复杂配置；Spotify / YouTube 的开发者凭证收进高级设置。")
+                changelogRow("音质选择", "Wi-Fi 与移动网络分别设置音质（自动 / 标准 / 高品质 / 无损），无权益时自动降档并提示。")
+                changelogRow("音质优化", "均衡器预设（流行 / 摇滚 / 人声 / 低音增强等）+ 响度均衡，本机实时处理。")
+                changelogRow("设置页", "账号管理、音质、均衡器、淡入淡出、睡眠定时、歌词、外观、存储清理一站搞定。")
+                changelogRow("隐私", "不收集任何手机个人信息：无统计、无广告、无追踪，登录信息只存本机钥匙串，可一键清除。")
+                changelogRow("图标", "新图标同时出现在桌面和 App 内（设置页 / 平台页）。")
+            }
+            Section("v1.1.0 — 多平台版") {
+                changelogRow("平台页", "16 个平台一览，Navidrome / Jellyfin / Spotify / YouTube / Deezer 接入，公开歌单导入与跨平台匹配。")
+                changelogRow("图标", "全新渐变声波图标。")
+            }
+            Section("v1.0.0 — 首版") {
+                changelogRow("沉浸歌词", "全屏同步歌词三种主题，本地导入，Apple 试听与 Audius 全曲，后台播放与锁屏控制，iPhone / iPad 通用。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("版本更新说明")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func changelogRow(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.subheadline).bold()
+            Text(detail).font(.caption).foregroundColor(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+}

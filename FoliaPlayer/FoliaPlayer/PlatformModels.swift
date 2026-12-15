@@ -51,33 +51,47 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 接入方式的如实说明。
+    /// 接入方式的如实说明（小白友好版）。
     var integrationNote: String {
         switch self {
-        case .netease, .qq, .kugou, .migu:
-            return "无个人官方 API：粘贴公开歌单链接导入曲目，跨平台匹配播放；不登录账号、不抓会员音频"
-        case .soda:
-            return "无官方 API 且无公开歌单接口：可用手动粘贴曲目列表导入"
+        case .netease:
+            return "扫码登录，获取你的歌单和「我喜欢」，按账号权益播放"
+        case .qq:
+            return "微信扫码登录，获取你的歌单和「我喜欢」，按账号权益播放"
+        case .kugou:
+            return "扫码登录，获取你的歌单和收藏，按账号权益播放"
         case .bilibili:
-            return "粘贴公开收藏夹链接导入，跨平台匹配播放或跳回 B 站"
+            return "扫码登录，获取你的收藏夹并播放音频"
+        case .migu:
+            return "暂无可靠的扫码登录方式，可粘贴公开歌单链接导入"
+        case .soda:
+            return "暂无可靠的扫码登录方式，可手动粘贴曲目列表导入"
         case .youtubeMusic:
-            return "无官方 YouTube Music API：用你自己的 YouTube Data API 凭证读播放列表"
+            return "官方授权登录（高级设置里填凭证），读你的播放列表"
         case .spotify:
-            return "官方 Web API：填你自己的 Client ID，OAuth 登录读个人歌单与收藏"
+            return "官方授权登录（高级设置里填 Client ID），读个人歌单与收藏"
         case .appleMusic:
             return "已接入：在线页 Apple 30 秒官方试听 + 同步歌词"
         case .deezer:
-            return "已接入：公开搜索 + 30 秒试听"
+            return "已接入：公开搜索 + 30 秒试听，无需登录"
         case .soundcloud, .tidal:
-            return "暂无可用的个人官方接入：可用手动粘贴曲目列表导入"
+            return "暂无个人扫码/授权接入，可手动粘贴曲目列表导入"
         case .navidrome:
-            return "已接入：填自建服务器地址与账号，个人歌单 / 收藏 / 全曲播放"
+            return "填自建服务器地址与账号，个人歌单 / 收藏 / 全曲播放"
         case .jellyfin:
-            return "已接入：填自建服务器地址与账号，歌单 / 收藏 / 全曲播放"
+            return "填自建服务器地址与账号，歌单 / 收藏 / 全曲播放"
         case .audius:
             return "已接入：在线页免费全曲搜索播放"
         case .local:
             return "已接入：本地页导入音频与 .lrc 歌词"
+        }
+    }
+
+    /// 是否支持扫码登录。
+    var supportsQRLogin: Bool {
+        switch self {
+        case .netease, .qq, .kugou, .bilibili: return true
+        default: return false
         }
     }
 
@@ -136,6 +150,11 @@ final class ImportedPlaylistStore: ObservableObject {
 
     func delete(_ playlist: ImportedPlaylist) {
         playlists.removeAll { $0.id == playlist.id }
+        save()
+    }
+
+    func clearAll() {
+        playlists = []
         save()
     }
 

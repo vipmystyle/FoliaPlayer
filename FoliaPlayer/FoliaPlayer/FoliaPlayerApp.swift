@@ -5,6 +5,15 @@ struct FoliaPlayerApp: App {
     @StateObject private var player = PlayerManager()
     @StateObject private var library = LibraryStore()
     @StateObject private var importedStore = ImportedPlaylistStore()
+    @ObservedObject private var settings = AppSettings.shared
+
+    private var colorScheme: ColorScheme? {
+        switch settings.appearance {
+        case .dark: return .dark
+        case .light: return .light
+        case .system: return nil
+        }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -12,7 +21,11 @@ struct FoliaPlayerApp: App {
                 .environmentObject(player)
                 .environmentObject(library)
                 .environmentObject(importedStore)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(colorScheme)
+                .onAppear {
+                    player.rate = settings.playbackRate
+                    AudioEnhancer.updateGains()
+                }
         }
     }
 }
