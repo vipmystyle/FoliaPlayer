@@ -14,11 +14,14 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var repeatMode: RepeatMode = .all
     @Published var lyrics: [LyricLine] = []
     @Published var lyricOffset: Double = 0
+    @Published var matchingTrackID: String? = nil
+    @Published var matchErrorText: String? = nil
 
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var lyricsTask: Task<Void, Never>?
+    private var matchTask: Task<Void, Never>?
 
     var currentTrack: Track? {
         guard queue.indices.contains(currentIndex) else { return nil }
@@ -69,7 +72,13 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func startCurrent() {
-        guard let track = currentTrack, let url = track.playbackURL else { return }
+        guard let track = currentTrack else { return }
+        guard let url = track.playbackURL else {
+            // 导入歌单 / Spotify / YouTube 等没有直链的曲目：跨平台匹配后播放。
+            matchAndPlay(track)
+            return
+        }
+        matchErrorText = nil
         if let observer = timeObserver {
             player?.removeTimeObserver(observer)
             timeObserver = nil
@@ -114,6 +123,31 @@ final class PlayerManager: NSObject, ObservableObject {
 
         loadLyrics(for: track)
         updateNowPlaying()
+    }
+
+    private func matchAndPlay(_ track: Track) {
+        matchTask?.cancel()
+        matchingTrackID = track.id
+        matchErrorText = nil
+        isPlaying = false
+        player?.pause()
+        matchTask = Task { [weak self] in
+            let matched = await CrossMatchService.match(track)
+            if Task.isCancelled { return }
+            await MainActor.run {
+                guard let self = self else { return }
+                self.matchingTrackID = nil
+                guard self.currentTrack?.id == track.id else { return }
+                if let matched = matched {
+                    if self.queue.indices.contains(self.currentIndex) {
+                        self.queue[self.currentIndex] = matched
+                    }
+                    self.startCurrent()
+                } else {
+                    self.matchErrorText = "「\(track.title)」没能在 Apple / Audius 匹配到可播放版本，可点原平台链接打开，或导入本地文件。"
+                }
+            }
+        }
     }
 
     func togglePlayPause() {

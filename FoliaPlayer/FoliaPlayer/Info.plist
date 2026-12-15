@@ -74,5 +74,16 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.po.foliaplayer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>foliaplayer</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

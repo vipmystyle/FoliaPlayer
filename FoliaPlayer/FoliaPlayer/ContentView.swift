@@ -3,16 +3,23 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var player: PlayerManager
     @State private var showNowPlaying = false
+    @State private var selectedTab = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            TabView {
+            TabView(selection: $selectedTab) {
                 SearchView()
                     .tabItem { Label("在线", systemImage: "magnifyingglass") }
+                    .tag(0)
+                PlatformsView(selectedTab: $selectedTab)
+                    .tabItem { Label("平台", systemImage: "square.grid.2x2") }
+                    .tag(1)
                 LibraryView()
                     .tabItem { Label("本地", systemImage: "folder") }
+                    .tag(2)
                 FavoritesView()
                     .tabItem { Label("收藏", systemImage: "heart") }
+                    .tag(3)
             }
             if player.currentTrack != nil {
                 MiniPlayerView(showNowPlaying: $showNowPlaying)
@@ -117,7 +124,13 @@ struct MiniPlayerView: View {
                 ArtworkView(track: track, size: 46)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(track.title).font(.subheadline).lineLimit(1)
-                    Text(track.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    if player.matchingTrackID == track.id {
+                        Text("正在跨平台匹配可播放版本…").font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    } else if let matchError = player.matchErrorText {
+                        Text(matchError).font(.caption).foregroundColor(.orange).lineLimit(2)
+                    } else {
+                        Text(track.artist).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                    }
                 }
                 Spacer()
                 Button {
