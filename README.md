@@ -2,6 +2,17 @@
 
 Folia 风格的沉浸式歌词音乐播放器，原生 SwiftUI 通用版，iPhone 和 iPad 一套代码。
 
+## 📥 下载 IPA
+
+[![Build Unsigned IPA](https://github.com/vipmystyle/FoliaPlayer/actions/workflows/build-ipa.yml/badge.svg)](https://github.com/vipmystyle/FoliaPlayer/actions/workflows/build-ipa.yml)
+
+**[⬇️ 下载最新版 FoliaPlayer-unsigned.ipa（Releases）](https://github.com/vipmystyle/FoliaPlayer/releases/latest)**
+
+> 这是**未签名** IPA，不能直接点开安装。请用 AltStore / Sideloadly 以你的免费 Apple ID 签名侧载（见下方第三步），免费签名 7 天过期需刷新。最低系统 iOS / iPadOS 15。
+>
+> 如果 Releases 页还没有文件，也可以到 [Actions 构建页](https://github.com/vipmystyle/FoliaPlayer/actions/workflows/build-ipa.yml) 打开最近一次成功运行，在页面底部 Artifacts 处下载 `FoliaPlayer-unsigned-ipa`。
+
+
 - **最低系统：iOS / iPadOS 15.0**（这是当前 Xcode 工具链能做到的下限；任何 iOS App 都有最低版本，不存在“完全不受系统版本限制”的 IPA）
 - 在线：Apple 曲库搜索（30 秒官方试听）+ Audius 免费全曲，自动匹配 LRCLIB 同步歌词
 - 本地：从「文件」导入 mp3 / m4a / wav / flac 等音频和同名 `.lrc` 歌词，复制到 App 内持久保存，自动读封面/歌名/歌手
