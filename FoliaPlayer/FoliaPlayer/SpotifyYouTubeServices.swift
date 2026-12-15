@@ -184,6 +184,7 @@ enum SpotifyService {
         var name: String?
         var images: [ImageItem]?
         var tracks: TracksInfo?
+        var items: TracksInfo? // 2026-02 迁移后歌单曲目数改挂在 items 下
         var owner: Owner?
     }
     private struct Paged<T: Decodable>: Decodable {
@@ -191,13 +192,15 @@ enum SpotifyService {
         var next: String?
     }
     private struct SavedTrackItem: Decodable { var track: TrackItem? }
-    private struct PlaylistTrackItem: Decodable { var track: TrackItem? }
+    // 旧端点 /tracks 用 track 字段，新端点 /items 用 item 字段，两者都兼容
+    private struct PlaylistTrackItem: Decodable { var track: TrackItem?; var item: TrackItem? }
 
     static func playlists() async throws -> [PlatformPlaylistSummary] {
         var result: [PlatformPlaylistSummary] = []
         var nextURL: String? = "https://api.spotify.com/v1/me/playlists?limit=50"
         var pages = 0
-        while let urlString = nextURL, pages < 10 {
+        // 安全上限 200 页，触顶时仍返回已拉到的部分
+        while let urlString = nextURL, pages < 200 {
             let page = try await apiGET(Paged<PlaylistItem>.self, urlString: urlString)
             for item in page.items ?? [] {
                 guard let id = item.id else { continue }
@@ -206,7 +209,7 @@ enum SpotifyService {
                     title: item.name ?? "未命名歌单",
                     subtitle: item.owner?.display_name.map { "by \($0)" },
                     artworkURL: item.images?.first?.url,
-                    trackCount: item.tracks?.total
+                    trackCount: item.tracks?.total ?? item.items?.total
                 ))
             }
             nextURL = page.next
@@ -216,12 +219,26 @@ enum SpotifyService {
     }
 
     static func playlistTracks(id: String) async throws -> [Track] {
+        // 2026-02 端点迁移：先试新端点 /items，失败回退旧端点 /tracks
+        do {
+            return try await playlistTracksPaged(
+                firstURL: "https://api.spotify.com/v1/playlists/\(id)/items?limit=100")
+        } catch {
+            return try await playlistTracksPaged(
+                firstURL: "https://api.spotify.com/v1/playlists/\(id)/tracks?limit=100")
+        }
+    }
+
+    private static func playlistTracksPaged(firstURL: String) async throws -> [Track] {
         var result: [Track] = []
-        var nextURL: String? = "https://api.spotify.com/v1/playlists/\(id)/tracks?limit=100"
+        var nextURL: String? = firstURL
         var pages = 0
-        while let urlString = nextURL, pages < 10 {
+        // 安全上限 200 页，触顶时仍返回已拉到的部分
+        while let urlString = nextURL, pages < 200 {
             let page = try await apiGET(Paged<PlaylistTrackItem>.self, urlString: urlString)
-            result.append(contentsOf: (page.items ?? []).compactMap { $0.track.flatMap(mapTrack) })
+            result.append(contentsOf: (page.items ?? []).compactMap {
+                ($0.track ?? $0.item).flatMap(mapTrack)
+            })
             nextURL = page.next
             pages += 1
         }
@@ -232,7 +249,8 @@ enum SpotifyService {
         var result: [Track] = []
         var nextURL: String? = "https://api.spotify.com/v1/me/tracks?limit=50"
         var pages = 0
-        while let urlString = nextURL, pages < 10 {
+        // 安全上限 200 页，触顶时仍返回已拉到的部分
+        while let urlString = nextURL, pages < 200 {
             let page = try await apiGET(Paged<SavedTrackItem>.self, urlString: urlString)
             result.append(contentsOf: (page.items ?? []).compactMap { $0.track.flatMap(mapTrack) })
             nextURL = page.next
@@ -246,13 +264,14 @@ enum SpotifyService {
         return Track(
             id: "spotify-\(item.id ?? name)",
             title: name,
-            artist: item.artists?.compactMap { $0.name }.joined(separator: " / ") ?? "未知歌手",
+            artist: { let names = item.artists?.compactMap { $0.name } ?? []; return names.isEmpty ? "未知歌手" : names.joined(separator: " / ") }(),
             album: item.album?.name,
             artworkURL: item.album?.images?.first?.url,
             streamURL: item.preview_url,
             duration: item.duration_ms.map { Double($0) / 1000.0 },
             source: "spotify",
-            externalURL: item.external_urls?.spotify
+            externalURL: item.external_urls?.spotify,
+            isPreview: item.preview_url != nil
         )
     }
 }
@@ -411,9 +430,10 @@ enum YouTubeService {
             let (url, headers) = try requestURL(path: "playlists", query: query)
             let response = try await PlatformHTTP.getJSON(PlaylistsResponse.self, url: url, headers: headers)
             result.append(contentsOf: (response.items ?? []).compactMap(mapPlaylist))
-            pageToken = response.nextPageToken
+            pageToken = (response.nextPageToken?.isEmpty == false) ? response.nextPageToken : nil
             pages += 1
-        } while pageToken != nil && pages < 10
+            // 安全上限 200 页，触顶时仍返回已拉到的部分
+        } while pageToken != nil && pages < 200
         return result
     }
 
@@ -459,9 +479,10 @@ enum YouTubeService {
                     externalURL: "https://music.youtube.com/watch?v=\(videoID)"
                 ))
             }
-            pageToken = response.nextPageToken
+            pageToken = (response.nextPageToken?.isEmpty == false) ? response.nextPageToken : nil
             pages += 1
-        } while pageToken != nil && pages < 10
+            // 安全上限 200 页，触顶时仍返回已拉到的部分
+        } while pageToken != nil && pages < 200
         return result
     }
 

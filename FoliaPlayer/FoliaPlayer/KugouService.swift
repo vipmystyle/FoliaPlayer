@@ -244,9 +244,11 @@ enum KugouService {
 
     static func myPlaylists() async throws -> [PlatformPlaylistSummary] {
         let credentials = try requireCredentials()
+        // 真分页：每页 30 个；安全上限 200 页，触顶时仍返回已拉到的部分。
         var summaries: [PlatformPlaylistSummary] = []
+        var seenIDs = Set<String>()
         var page = 1
-        while page <= 20 {
+        while page <= 200 {
             let bodyObject: [String: Any] = [
                 "userid": Int64(credentials.userID) ?? 0,
                 "token": credentials.token,
@@ -265,10 +267,12 @@ enum KugouService {
             var items = JSONHelper.dictArray(data["info"])
             if items.isEmpty { items = JSONHelper.dictArray(data["list"]) }
             if items.isEmpty { break }
+            var addedCount = 0
             for item in items {
                 guard let id = JSONHelper.string(JSONHelper.first(
                         item, ["global_collection_id", "specialid", "listid", "list_id"])),
-                      id != "0" else { continue }
+                      id != "0", seenIDs.insert(id).inserted else { continue }
+                addedCount += 1
                 var title = JSONHelper.string(JSONHelper.first(
                     item, ["name", "specialname", "listname"])) ?? "酷狗歌单"
                 let isLiked = title.contains("我喜欢") || title.contains("喜欢的音乐")
@@ -286,7 +290,8 @@ enum KugouService {
                         item, ["songcount", "count", "total", "song_count"]))
                 ))
             }
-            if items.count < 30 { break }
+            // 不足一页即拉全；整页都是已见 id 说明服务器在重复返回，也停
+            if items.count < 30 || addedCount == 0 { break }
             page += 1
         }
         // 「我喜欢」排最前
@@ -306,10 +311,12 @@ enum KugouService {
 
     /// 新版 collection_ 歌单歌曲（网关接口，begin_idx 是偏移）。
     private static func collectionPlaylistTracks(collectionID: String) async throws -> [Track] {
+        // 真分页：每页 300 首，begin_idx 按实际返回数递增；
+        // 安全上限 20000 首，触顶时仍返回已拉到的部分。
         var tracks: [Track] = []
         var begin = 0
         let pageSize = 300
-        while begin < 3000 {
+        while begin < 20000 {
             let json = try await gateway(
                 path: "/pubsongs/v2/get_other_list_file_nofilt",
                 router: nil,
@@ -333,24 +340,53 @@ enum KugouService {
             if songs.isEmpty { break }
             tracks += songs.compactMap(mapSong)
             let total = JSONHelper.int(data["count"]) ?? 0
-            begin += pageSize
-            if songs.count < pageSize || (total > 0 && tracks.count >= total) { break }
+            begin += songs.count
+            if songs.count < pageSize || (total > 0 && begin >= total) { break }
         }
         return tracks
     }
 
     /// 老版数字 specialid 歌单歌曲。
+    /// pagesize=-1 理论上一次返回全部，但服务端可能暗中按整页截断；
+    /// 若返回数恰为整页值（50 的倍数），宽容地继续试下一页，
+    /// 空页、无新增（按 hash 去重）或失败即停，返回已拉到的部分。
+    /// 安全上限 200 页 / 20000 首。
     private static func numericPlaylistTracks(specialID: String) async throws -> [Track] {
-        guard let url = JSONHelper.queryURL(
-            "https://mobileservice.kugou.com/api/v3/special/song",
-            [("specialid", specialID), ("page", "1"), ("pagesize", "-1"),
-             ("plat", "0"), ("version", "9108"), ("appid", appID),
-             ("clientver", "9108"), ("mid", clientMid)]) else {
-            throw PlatformError.message("请求地址无效。")
+        var tracks: [Track] = []
+        var seenIDs = Set<String>()
+        var page = 1
+        while page <= 200, tracks.count < 20000 {
+            guard let url = JSONHelper.queryURL(
+                "https://mobileservice.kugou.com/api/v3/special/song",
+                [("specialid", specialID), ("page", String(page)), ("pagesize", "-1"),
+                 ("plat", "0"), ("version", "9108"), ("appid", appID),
+                 ("clientver", "9108"), ("mid", clientMid)]) else {
+                throw PlatformError.message("请求地址无效。")
+            }
+            let json: JSONDict
+            if page == 1 {
+                json = try await getJSON(url)
+            } else if let next = try? await getJSON(url) {
+                json = next
+            } else {
+                break // 后续页失败不丢已拉部分
+            }
+            let data = JSONHelper.dict(json["data"]) ?? [:]
+            let items = JSONHelper.dictArray(data["info"])
+            if items.isEmpty { break }
+            var addedCount = 0
+            for track in items.compactMap(mapSong) where seenIDs.insert(track.id).inserted {
+                tracks.append(track)
+                addedCount += 1
+            }
+            if addedCount == 0 { break }
+            if let total = JSONHelper.int(JSONHelper.first(data, ["total", "count"])),
+               total > 0, tracks.count >= total { break }
+            // 返回数不是整页值，说明已一次拉全，不再多试
+            if items.count % 50 != 0 { break }
+            page += 1
         }
-        let json = try await getJSON(url)
-        let data = JSONHelper.dict(json["data"]) ?? [:]
-        return JSONHelper.dictArray(data["info"]).compactMap(mapSong)
+        return tracks
     }
 
     /// 宽容映射一首歌：字段名各版本不一，hash 是播放关键。

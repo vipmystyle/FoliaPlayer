@@ -192,22 +192,39 @@ enum NetEaseService {
 
     static func myPlaylists() async throws -> [PlatformPlaylistSummary] {
         let uid = try await requireUserID()
-        let json = try await weapi("/weapi/user/playlist", [
-            "uid": Int64(uid) ?? 0, "limit": 1000, "offset": 0
-        ])
+        // 真分页：每页 1000 个，offset 递增拉全；安全上限 200 页，
+        // 触顶时仍返回已拉到的部分。按歌单 id 去重防分页重叠。
         var summaries: [PlatformPlaylistSummary] = []
-        for item in JSONHelper.dictArray(json["playlist"]) {
-            guard let id = JSONHelper.string(item["id"]) else { continue }
-            let name = JSONHelper.string(item["name"]) ?? "未命名歌单"
-            let specialType = JSONHelper.int(item["specialType"]) ?? 0
-            let isLiked = specialType == 5 || name.contains("喜欢的音乐")
-            summaries.append(PlatformPlaylistSummary(
-                id: "netease-\(id)",
-                title: isLiked ? "我喜欢的音乐" : name,
-                subtitle: isLiked ? "网易云收藏" : nil,
-                artworkURL: JSONHelper.string(item["coverImgUrl"]),
-                trackCount: JSONHelper.int(item["trackCount"])
-            ))
+        var seenIDs = Set<String>()
+        var offset = 0
+        var pages = 0
+        while pages < 200 {
+            let json = try await weapi("/weapi/user/playlist", [
+                "uid": Int64(uid) ?? 0, "limit": 1000, "offset": offset
+            ])
+            let items = JSONHelper.dictArray(json["playlist"])
+            if items.isEmpty { break }
+            for item in items {
+                guard let id = JSONHelper.string(item["id"]),
+                      seenIDs.insert(id).inserted else { continue }
+                let name = JSONHelper.string(item["name"]) ?? "未命名歌单"
+                let specialType = JSONHelper.int(item["specialType"]) ?? 0
+                let isLiked = specialType == 5 || name.contains("喜欢的音乐")
+                summaries.append(PlatformPlaylistSummary(
+                    id: "netease-\(id)",
+                    title: isLiked ? "我喜欢的音乐" : name,
+                    subtitle: isLiked ? "网易云收藏" : nil,
+                    artworkURL: JSONHelper.string(item["coverImgUrl"]),
+                    trackCount: JSONHelper.int(item["trackCount"])
+                ))
+            }
+            offset += items.count
+            pages += 1
+            // 不足一页、已达总数或服务器明确说没有更多，即拉全
+            if items.count < 1000 { break }
+            if let total = JSONHelper.int(JSONHelper.first(json, ["total", "count"])),
+               total > 0, offset >= total { break }
+            if (json["more"] as? Bool) == false { break }
         }
         // 我喜欢排最前
         summaries.sort { $0.title == "我喜欢的音乐" && $1.title != "我喜欢的音乐" }
@@ -227,17 +244,18 @@ enum NetEaseService {
             return JSONHelper.dictArray(playlist["tracks"]).compactMap(mapSong)
         }
         var tracks: [Track] = []
-        for chunkStart in stride(from: 0, to: min(trackIDs.count, 1000), by: 200) {
+        // trackIds 全部按 200 分批拉（不再截断到 1000）；安全上限 20000 首，
+        // 超出时返回已拉部分。歌单内同曲可重复出现，故不去重。
+        for chunkStart in stride(from: 0, to: min(trackIDs.count, 20000), by: 200) {
             let chunk = Array(trackIDs[chunkStart..<min(chunkStart + 200, trackIDs.count)])
             let cJSON = "[" + chunk.map { "{\"id\":\($0)}" }.joined(separator: ",") + "]"
             let idsJSON = "[" + chunk.joined(separator: ",") + "]"
             let detail = try await weapi("/weapi/v3/song/detail", ["c": cJSON, "ids": idsJSON])
-            let byID = Dictionary(uniqueKeysWithValues:
-                JSONHelper.dictArray(detail["songs"]).compactMap { song -> (String, Track)? in
+            let byID = Dictionary(JSONHelper.dictArray(detail["songs"]).compactMap { song -> (String, Track)? in
                     guard let id = JSONHelper.string(song["id"]),
                           let track = mapSong(song) else { return nil }
                     return (id, track)
-                })
+                }, uniquingKeysWith: { first, _ in first })
             tracks += chunk.compactMap { byID[$0] }
         }
         return tracks

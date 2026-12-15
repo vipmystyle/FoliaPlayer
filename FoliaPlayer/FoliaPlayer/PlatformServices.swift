@@ -361,16 +361,45 @@ enum JellyfinService {
             var ImageTags: [String: String]?
         }
         var Items: [Item]?
+        var TotalRecordCount: Int?
+    }
+
+    /// StartIndex/Limit 真分页拉全：每页 200 条，安全上限 200 页，
+    /// 触顶时仍返回已拉到的部分；以 TotalRecordCount 或不足一页判断拉全。
+    /// dedupe 为真时按 Id 去重（歌单/收藏）；歌单内同曲可重复，故歌单曲目不去重。
+    private static func pagedItems(path: String, query: [URLQueryItem],
+                                   dedupe: Bool) async throws -> [ItemsResponse.Item] {
+        var result: [ItemsResponse.Item] = []
+        var seenIDs = Set<String>()
+        var startIndex = 0
+        var pages = 0
+        while pages < 200 {
+            let response = try await authorizedGET(ItemsResponse.self, path: path, query: query + [
+                URLQueryItem(name: "Limit", value: "200"),
+                URLQueryItem(name: "StartIndex", value: String(startIndex))
+            ])
+            let items = response.Items ?? []
+            if items.isEmpty { break }
+            for item in items {
+                if dedupe, let id = item.Id, !seenIDs.insert(id).inserted { continue }
+                result.append(item)
+            }
+            startIndex += items.count
+            pages += 1
+            if items.count < 200 { break }
+            if let total = response.TotalRecordCount, total > 0, startIndex >= total { break }
+        }
+        return result
     }
 
     static func playlists() async throws -> [PlatformPlaylistSummary] {
         if !isLoggedIn { try await login() }
-        let response = try await authorizedGET(ItemsResponse.self, path: "/Users/\(userID)/Items", query: [
+        let items = try await pagedItems(path: "/Users/\(userID)/Items", query: [
             URLQueryItem(name: "Recursive", value: "true"),
             URLQueryItem(name: "IncludeItemTypes", value: "Playlist"),
             URLQueryItem(name: "Fields", value: "ChildCount")
-        ])
-        return (response.Items ?? []).compactMap { item in
+        ], dedupe: true)
+        return items.compactMap { item in
             guard let id = item.Id else { return nil }
             return PlatformPlaylistSummary(
                 id: id,
@@ -384,23 +413,23 @@ enum JellyfinService {
 
     static func playlistTracks(id: String) async throws -> [Track] {
         if !isLoggedIn { try await login() }
-        let response = try await authorizedGET(ItemsResponse.self, path: "/Playlists/\(id)/Items", query: [
+        let items = try await pagedItems(path: "/Playlists/\(id)/Items", query: [
             URLQueryItem(name: "UserId", value: userID),
             URLQueryItem(name: "Fields", value: "AlbumArtist,Artists")
-        ])
-        return (response.Items ?? []).compactMap(mapItem)
+        ], dedupe: false)
+        return items.compactMap(mapItem)
     }
 
     static func favoriteTracks() async throws -> [Track] {
         if !isLoggedIn { try await login() }
-        let response = try await authorizedGET(ItemsResponse.self, path: "/Users/\(userID)/Items", query: [
+        // 原 Limit=500 硬截断改为 StartIndex 分页拉全（见 pagedItems）
+        let items = try await pagedItems(path: "/Users/\(userID)/Items", query: [
             URLQueryItem(name: "Recursive", value: "true"),
             URLQueryItem(name: "IncludeItemTypes", value: "Audio"),
             URLQueryItem(name: "Filters", value: "IsFavorite"),
-            URLQueryItem(name: "Fields", value: "AlbumArtist,Artists"),
-            URLQueryItem(name: "Limit", value: "500")
-        ])
-        return (response.Items ?? []).compactMap(mapItem)
+            URLQueryItem(name: "Fields", value: "AlbumArtist,Artists")
+        ], dedupe: true)
+        return items.compactMap(mapItem)
     }
 
     private static func mapItem(_ item: ItemsResponse.Item) -> Track? {
@@ -492,7 +521,9 @@ enum DeezerService {
                 streamURL: preview,
                 duration: item.duration.map { Double($0) },
                 source: "deezer",
-                externalURL: item.link
+                externalURL: item.link,
+                // Deezer 只有 30 秒试听片段，标记后不做同步高亮
+                isPreview: true
             )
         }
     }
@@ -501,21 +532,126 @@ enum DeezerService {
 // MARK: - 跨平台匹配播放
 
 enum CrossMatchService {
-    /// 为没有直链的曲目找可播放版本：先 Apple 30 秒试听，再 Audius 全曲。
-    /// 保留原曲目标题 / 歌手 / 封面，只替换播放地址。
+    /// 为没有直链的曲目找可播放版本：优先全曲源（Audius），
+    /// Apple 30 秒试听只作兜底——试听片段从中段截取，歌词无法对齐。
+    /// 候选按标题/歌手相似度 + 时长差打分，live/remix/cover 等
+    /// 版本词（原曲标题不含时）扣分；低分也返回最佳候选，不让用户没歌听。
+    /// 保留原曲目标题 / 歌手 / 封面，只替换播放地址并透传 isPreview。
     static func match(_ track: Track) async -> Track? {
         let query = "\(track.title) \(track.artist)".trimmingCharacters(in: .whitespaces)
-        if let results = try? await APIService.searchApple(query), let first = results.first {
-            return merged(original: track, matched: first)
+        var audiusBest = bestCandidate(
+            from: (try? await APIService.searchAudius(query)) ?? [], for: track)
+        var appleBest = bestCandidate(
+            from: (try? await APIService.searchApple(query)) ?? [], for: track)
+
+        if audiusBest == nil && appleBest == nil {
+            // 只用歌名再试一次（歌手名带括号/译名时常匹配不到）
+            audiusBest = bestCandidate(
+                from: (try? await APIService.searchAudius(track.title)) ?? [], for: track)
+            appleBest = bestCandidate(
+                from: (try? await APIService.searchApple(track.title)) ?? [], for: track)
         }
-        if let results = try? await APIService.searchAudius(query), let first = results.first {
-            return merged(original: track, matched: first)
+
+        if let audius = audiusBest {
+            // Audius 匹配像样就用全曲；实在太差且 Apple 明显更准时才用试听
+            if audius.score >= 35 {
+                return merged(original: track, matched: audius.track)
+            }
+            if let apple = appleBest, apple.score > audius.score + 25, apple.score >= 20 {
+                return merged(original: track, matched: apple.track)
+            }
+            // 分数太低说明多半是无关歌曲，宁可报错也不播错歌
+            if audius.score >= 20 {
+                return merged(original: track, matched: audius.track)
+            }
+            return nil
         }
-        // 只用歌名再试一次（歌手名带括号/译名时常匹配不到）
-        if let results = try? await APIService.searchApple(track.title), let first = results.first {
-            return merged(original: track, matched: first)
+        if let apple = appleBest, apple.score >= 20 {
+            return merged(original: track, matched: apple.track)
         }
         return nil
+    }
+
+    private static func bestCandidate(from candidates: [Track],
+                                      for track: Track) -> (track: Track, score: Double)? {
+        candidates
+            .map { (track: $0, score: score(candidate: $0, for: track)) }
+            .max(by: { $0.score < $1.score })
+    }
+
+    /// 匹配评分（满分约 100）：标题 50 + 歌手 30 + 时长 20 - 版本词惩罚。
+    private static func score(candidate: Track, for track: Track) -> Double {
+        var total = similarity(candidate.title, track.title) * 50
+        total += similarity(candidate.artist, track.artist) * 30
+        if let candidateDuration = candidate.duration,
+           let originalDuration = track.duration,
+           candidateDuration > 0, originalDuration > 0 {
+            let diff = abs(candidateDuration - originalDuration)
+            if diff <= 2 {
+                total += 20
+            } else if diff <= 5 {
+                total += 12
+            } else if diff <= 10 {
+                total += 5
+            } else if diff > 30 {
+                total -= 20
+            }
+        }
+        // 版本词惩罚：候选带 live/remix/cover 等而原曲不带，多半是别的版本
+        let versionWords = ["live", "remix", "cover", "instrumental",
+                            "karaoke", "伴奏", "现场", "翻唱", "sped up", "slowed"]
+        let candidateTitle = candidate.title.lowercased()
+        let originalTitle = track.title.lowercased()
+        for word in versionWords
+        where containsVersionWord(candidateTitle, word)
+            && !containsVersionWord(originalTitle, word) {
+            total -= 25
+        }
+        return total
+    }
+
+    /// 版本词按词边界匹配（避免 live 命中 Alive、cover 命中 Discover）；
+    /// 中文版本词无词边界概念，直接子串匹配。
+    private static func containsVersionWord(_ title: String, _ word: String) -> Bool {
+        let isASCII = word.unicodeScalars.allSatisfy { $0.isASCII }
+        if !isASCII || word.contains(" ") {
+            return title.contains(word)
+        }
+        let pattern = "(?<![a-z])" + word + "(?![a-z])"
+        return title.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    /// 文本相似度 0~1：归一化后相等为 1，包含为 0.85，
+    /// 其余用字符二元组 Dice 系数（对中英文都可用，无需分词）。
+    private static func similarity(_ lhs: String, _ rhs: String) -> Double {
+        let a = normalize(lhs)
+        let b = normalize(rhs)
+        if a.isEmpty || b.isEmpty { return 0 }
+        if a == b { return 1 }
+        if a.contains(b) || b.contains(a) { return 0.85 }
+        let aGrams = bigrams(a)
+        let bGrams = bigrams(b)
+        if aGrams.isEmpty || bGrams.isEmpty { return 0 }
+        let common = aGrams.intersection(bGrams).count
+        return 2.0 * Double(common) / Double(aGrams.count + bGrams.count)
+    }
+
+    private static func normalize(_ text: String) -> String {
+        let lowered = text.lowercased()
+        let scalars = lowered.unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    private static func bigrams(_ text: String) -> Set<String> {
+        let chars = Array(text)
+        guard chars.count > 1 else { return [text] }
+        var result: Set<String> = []
+        for index in 0..<(chars.count - 1) {
+            result.insert(String(chars[index...(index + 1)]))
+        }
+        return result
     }
 
     private static func merged(original: Track, matched: Track) -> Track {
@@ -523,6 +659,10 @@ enum CrossMatchService {
         result.streamURL = matched.streamURL
         if result.artworkURL == nil { result.artworkURL = matched.artworkURL }
         if result.album == nil { result.album = matched.album }
+        // 透传试听标记：匹配到 Apple 试听时关闭歌词同步高亮
+        result.isPreview = matched.isPreview
+        // 已换成直链，清掉平台解析键，避免 startCurrent 再次走平台解析死循环
+        result.resolveKey = nil
         return result
     }
 }

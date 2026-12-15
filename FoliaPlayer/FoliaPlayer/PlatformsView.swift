@@ -52,24 +52,31 @@ struct PlatformsView: View {
                     NavigationLink(destination: BilibiliView()) {
                         platformRow(.bilibili, status: PlatformAccount.statusText(.bilibili))
                     }
+                    NavigationLink(destination: TidalView()) {
+                        platformRow(.tidal, status: PlatformAccount.statusText(.tidal))
+                    }
                 }
     }
 
     private var authSection: some View {
-                Section("授权登录 / 直接可用") {
+                Section("一键授权登录 / 直接可用") {
+                    NavigationLink(destination: YouTubeMusicView()) {
+                        platformRow(.youtubeMusic, status: PlatformAccount.statusText(.youtubeMusic))
+                    }
+                    NavigationLink(destination: AppleMusicView()) {
+                        platformRow(.appleMusic, status: PlatformAccount.statusText(.appleMusic))
+                    }
+                    NavigationLink(destination: SoundCloudView()) {
+                        platformRow(.soundcloud, status: PlatformAccount.statusText(.soundcloud))
+                    }
+                    NavigationLink(destination: MiguView()) {
+                        platformRow(.migu, status: PlatformAccount.statusText(.migu))
+                    }
                     NavigationLink(destination: SpotifyView()) {
                         platformRow(.spotify, status: SpotifyService.isLoggedIn ? "已登录" : "未登录")
                     }
-                    NavigationLink(destination: YouTubeView()) {
-                        platformRow(.youtubeMusic, status: (YouTubeService.apiKey != nil || YouTubeService.oauthToken != nil) ? "已配置" : "未配置")
-                    }
                     NavigationLink(destination: DeezerSearchView()) {
                         platformRow(.deezer, status: "可直接搜索")
-                    }
-                    Button {
-                        selectedTab = 0
-                    } label: {
-                        platformRow(.appleMusic, status: "去在线页")
                     }
                     Button {
                         selectedTab = 0
@@ -81,6 +88,9 @@ struct PlatformsView: View {
                     } label: {
                         platformRow(.local, status: "去本地页")
                     }
+                    Text("YouTube Music / Apple Music / SoundCloud / 咪咕没有给第三方 App 的扫码授权（参考的 Folia 也是网页登录），这里用一键官方网页登录，同样能拿到全部歌单与收藏。Deezer 开发者注册已关闭，只能公开搜索试听。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
     }
 
@@ -92,17 +102,21 @@ struct PlatformsView: View {
                     NavigationLink(destination: JellyfinView()) {
                         platformRow(.jellyfin, status: JellyfinService.isConfigured ? "已配置" : "未配置")
                     }
+                    NavigationLink(destination: FnMusicView()) {
+                        platformRow(.fnmusic, status: FnMusicService.isLoggedIn ? "已连接" : "未连接")
+                    }
                 }
     }
 
     private var importSection: some View {
-                Section("其他平台（链接 / 手动导入）") {
-                    ForEach([PlatformKind.migu, .soda, .soundcloud, .tidal], id: \.id) { kind in
-                        NavigationLink(destination: ImportPlaylistView(platform: kind)) {
-                            platformRow(kind, status: "导入歌单")
-                        }
+                Section("其他平台（协议受限，导入兜底）") {
+                    NavigationLink(destination: UnavailablePlatformView(platform: .soda, reason: SodaService.unavailableReason)) {
+                        platformRow(.soda, status: "导入歌单")
                     }
-                    Text("咪咕 / 汽水 / SoundCloud / TIDAL 暂无可靠的个人扫码登录方式，先用导入歌单，点歌跨平台匹配播放。")
+                    NavigationLink(destination: UnavailablePlatformView(platform: .bodian, reason: BodianService.unavailableReason)) {
+                        platformRow(.bodian, status: "导入歌单")
+                    }
+                    Text("汽水音乐扫码依赖抖音官方安全组件、波点音乐签名协议未公开，暂时无法真扫码；先用导入歌单，点歌跨平台匹配播放。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -296,7 +310,7 @@ struct AsyncTrackListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(tracks) { track in
+                    ForEach(Array(tracks.enumerated()), id: \.offset) { _, track in
                         PlatformTrackRow(track: track, queue: tracks)
                     }
                 }

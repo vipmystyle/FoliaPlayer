@@ -28,6 +28,23 @@ final class LibraryStore: ObservableObject {
         return tracks
     }
 
+    /// 读取本地 .lrc 文本：先按 UTF-8 解码，失败回退 GB18030
+    /// （国内很多 LRC 文件是 GBK/GB18030 编码，UTF-8 解码会整文件失败）。
+    /// 解析为空时由调用方走网络歌词兜底。
+    static func readLyricsText(fileName: String) -> String? {
+        let url = documentsURL.appendingPathComponent(fileName)
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        if let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        let gb18030 = String.Encoding(
+            rawValue: CFStringConvertEncodingToNSStringEncoding(
+                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+            )
+        )
+        return String(data: data, encoding: gb18030)
+    }
+
     private func save(_ tracks: [Track], _ name: String) {
         let url = Self.documentsURL.appendingPathComponent(name)
         if let data = try? JSONEncoder().encode(tracks) {

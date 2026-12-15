@@ -14,8 +14,8 @@ struct SettingsView: View {
     @State private var refreshToken = 0
 
     private var appVersion: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
         return "v\(version)（\(build)）"
     }
 
@@ -66,8 +66,9 @@ struct SettingsView: View {
 
     private var accountSection: some View {
         Section("平台账号") {
-            ForEach([PlatformKind.netease, .qq, .kugou, .bilibili, .spotify, .youtubeMusic,
-                     .navidrome, .jellyfin], id: \.id) { kind in
+            ForEach([PlatformKind.netease, .qq, .kugou, .bilibili, .tidal, .youtubeMusic,
+                     .appleMusic, .soundcloud, .migu, .spotify,
+                     .navidrome, .jellyfin, .fnmusic], id: \.id) { kind in
                 HStack {
                     Label(kind.name, systemImage: kind.icon)
                     Spacer()
@@ -90,10 +91,14 @@ struct SettingsView: View {
     private func isLoggedIn(_ kind: PlatformKind) -> Bool {
         switch kind {
         case .spotify: return SpotifyService.isLoggedIn
-        case .youtubeMusic:
-            return YouTubeService.apiKey != nil || YouTubeService.oauthToken != nil
+        case .youtubeMusic: return YouTubeMusicService.isLoggedIn
+        case .appleMusic: return AppleMusicWebService.isLoggedIn
+        case .soundcloud: return SoundCloudService.isLoggedIn
+        case .migu: return MiguService.isLoggedIn
+        case .tidal: return TidalService.isLoggedIn
+        case .fnmusic: return FnMusicService.isLoggedIn
         case .navidrome: return SubsonicService.isConfigured
-        case .jellyfin: return JellyfinService.isConfigured
+        case .jellyfin: return JellyfinService.isLoggedIn
         default: return PlatformAccount.isLoggedIn(kind)
         }
     }
@@ -101,8 +106,7 @@ struct SettingsView: View {
     private func accountStatus(_ kind: PlatformKind) -> String {
         switch kind {
         case .spotify: return SpotifyService.isLoggedIn ? "已登录" : "未登录"
-        case .youtubeMusic: return isLoggedIn(kind) ? "已配置" : "未配置"
-        case .navidrome, .jellyfin: return isLoggedIn(kind) ? "已配置" : "未配置"
+        case .navidrome, .jellyfin, .fnmusic: return isLoggedIn(kind) ? "已配置" : "未配置"
         default: return PlatformAccount.statusText(kind)
         }
     }
@@ -114,11 +118,26 @@ struct SettingsView: View {
         case .kugou: KugouService.logout()
         case .bilibili: BilibiliService.logout()
         case .spotify:
+            // 只删令牌，保留用户填的 Client ID
             SpotifyService.logout()
-            PlatformAccount.logout(.spotify)
+            KeychainStore.delete("qrlogin.spotify.loggedIn")
+            KeychainStore.delete("qrlogin.spotify.cookies")
         case .youtubeMusic:
-            YouTubeService.clearCredentials()
-            PlatformAccount.logout(.youtubeMusic)
+            // 只删登录态，保留高级设置里填的 API Key
+            let savedKey = YouTubeService.apiKey
+            YouTubeMusicService.logout()
+            if let savedKey = savedKey {
+                KeychainStore.save(savedKey, for: CredentialKeys.youtubeAPIKey)
+            }
+        case .appleMusic: AppleMusicWebService.logout()
+        case .soundcloud: SoundCloudService.logout()
+        case .migu: MiguService.logout()
+        case .tidal: TidalService.logout()
+        case .fnmusic:
+            Task {
+                await FnMusicService.logout()
+                await MainActor.run { refreshToken += 1 }
+            }
         case .navidrome:
             KeychainStore.delete(CredentialKeys.subsonicPassword)
             PlatformAccount.logout(.navidrome)
@@ -229,17 +248,17 @@ struct SettingsView: View {
                 }
             }
             HStack {
-                Text("歌词偏移")
+                Text("歌词默认偏移")
                 Spacer()
-                Text(String(format: "%+.1f 秒", player.lyricOffset))
+                Text(String(format: "%+.1f 秒", settings.defaultLyricOffset))
                     .foregroundColor(.secondary)
             }
             HStack {
-                Button("提前 0.5 秒") { player.lyricOffset += 0.5 }
+                Button("提前 0.5 秒") { settings.defaultLyricOffset += 0.5 }
                 Spacer()
-                Button("清零") { player.lyricOffset = 0 }
+                Button("重置") { settings.defaultLyricOffset = 0.1 }
                 Spacer()
-                Button("延后 0.5 秒") { player.lyricOffset -= 0.5 }
+                Button("延后 0.5 秒") { settings.defaultLyricOffset -= 0.5 }
             }
             .font(.subheadline)
         }
@@ -307,6 +326,8 @@ struct SettingsView: View {
         for key in CredentialKeys.everyKey {
             KeychainStore.delete(key)
         }
+        UserDefaults.standard.removeObject(forKey: "soundcloud.clientID.cache")
+        UserDefaults.standard.removeObject(forKey: "soundcloud.clientID.cachedAt")
         refreshToken += 1
     }
 
@@ -337,7 +358,7 @@ struct SettingsView: View {
             NavigationLink(destination: ChangelogView()) {
                 Label("版本更新说明", systemImage: "list.bullet.rectangle")
             }
-            Text("沉浸式歌词音乐播放器。扫码登录网易云 / QQ / 酷狗 / Bilibili 等平台，获取你的个人歌单与收藏，按账号权益播放。")
+            Text("沉浸式歌词音乐播放器。扫码登录网易云 / QQ / 酷狗 / Bilibili / TIDAL，一键授权 YouTube Music / Apple Music / SoundCloud / 咪咕等平台，获取你的个人歌单与收藏，按账号权益播放。")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -388,6 +409,12 @@ struct PrivacyView: View {
 struct ChangelogView: View {
     var body: some View {
         List {
+            Section("v1.3.0 — 全平台歌单版") {
+                changelogRow("更多平台", "新增 TIDAL 扫码登录；YouTube Music / Apple Music / SoundCloud / 咪咕一键官方网页登录（这些平台没有第三方扫码）；新增飞牛音乐 NAS 登录；汽水 / 波点协议受限，诚实标注并保留导入兜底。")
+                changelogRow("全部歌单", "所有平台登录后分页拉全个人歌单与收藏 / 喜欢，不再只拉第一页或被数量上限截断。")
+                changelogRow("歌词居中", "竖屏歌词当前行居中显示，打开播放页 / 切主题 / 旋转后自动重新居中，首尾行也能居中。")
+                changelogRow("歌词同步", "进度高频采样、默认提前量、每首歌单独记住偏移；试听片段不再假装同步并给出提示；跨平台匹配优先全曲。")
+            }
             Section("v1.2.0 — 扫码登录版") {
                 changelogRow("扫码登录", "网易云 / QQ（微信扫码）/ 酷狗 / Bilibili 点开平台即可扫码登录，自动获取个人歌单与「我喜欢」收藏，点歌按账号权益播放。")
                 changelogRow("更简单", "不再需要填 API 密钥等复杂配置；Spotify / YouTube 的开发者凭证收进高级设置。")

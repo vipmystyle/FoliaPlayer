@@ -187,34 +187,76 @@ enum BilibiliService {
             "https://api.bilibili.com/x/v3/fav/folder/created/list-all",
             [("up_mid", mid)]) else { throw PlatformError.message("请求地址无效。") }
         let data = try await apiGET(url)
-        return JSONHelper.dictArray(data["list"]).compactMap { item in
-            guard let id = JSONHelper.string(item["id"]) else { return nil }
-            return PlatformPlaylistSummary(
+        var summaries: [PlatformPlaylistSummary] = []
+        var seenIDs = Set<String>()
+        for item in JSONHelper.dictArray(data["list"]) {
+            guard let id = JSONHelper.string(item["id"]),
+                  seenIDs.insert(id).inserted else { continue }
+            summaries.append(PlatformPlaylistSummary(
                 id: "bilibili-\(id)",
                 title: JSONHelper.string(item["title"]) ?? "收藏夹",
                 subtitle: "Bilibili 收藏夹",
                 artworkURL: JSONHelper.string(item["cover"]),
                 trackCount: JSONHelper.int(item["media_count"])
-            )
+            ))
         }
+        // 收藏他人的收藏夹：pn/ps=20 分页拉全，安全上限 200 页；
+        // id 仍用 bilibili-<id> 前缀，favoriteTracks 可直接解析。
+        // 任一页失败就停，返回此前已拉到的部分，不影响自建收藏夹。
+        var page = 1
+        var fetched = 0
+        while page <= 200 {
+            guard let collectedURL = JSONHelper.queryURL(
+                "https://api.bilibili.com/x/v3/fav/folder/collected/list",
+                [("up_mid", mid), ("pn", String(page)), ("ps", "20")]),
+                  let collected = try? await apiGET(collectedURL) else { break }
+            let items = JSONHelper.dictArray(collected["list"])
+            if items.isEmpty { break }
+            for item in items {
+                guard let id = JSONHelper.string(item["id"]),
+                      seenIDs.insert(id).inserted else { continue }
+                let cover = JSONHelper.string(item["cover"])
+                summaries.append(PlatformPlaylistSummary(
+                    id: "bilibili-\(id)",
+                    title: JSONHelper.string(item["title"]) ?? "收藏夹",
+                    subtitle: "收藏的收藏夹",
+                    artworkURL: cover.map { $0.hasPrefix("http") ? $0 : "https:" + $0 },
+                    trackCount: JSONHelper.int(item["media_count"])
+                ))
+            }
+            fetched += items.count
+            page += 1
+            if items.count < 20 { break }
+            if JSONHelper.int(collected["has_more"]) == 0
+                || (collected["has_more"] as? Bool) == false { break }
+            if let total = JSONHelper.int(collected["count"]),
+               total > 0, fetched >= total { break }
+        }
+        return summaries
     }
 
     static func favoriteTracks(folderSummaryID: String) async throws -> [Track] {
         let mediaID = folderSummaryID.replacingOccurrences(of: "bilibili-", with: "")
+        // 真分页：每页 40 条；安全上限 200 页，触顶时仍返回已拉到的部分。
+        // 按 bvid 去重防分页重叠。
         var tracks: [Track] = []
+        var seenIDs = Set<String>()
         var page = 1
-        while page <= 20 {
+        while page <= 200 {
             guard let url = JSONHelper.queryURL(
                 "https://api.bilibili.com/x/v3/fav/resource/list",
-                [("media_id", mediaID), ("pn", String(page)), ("ps", "20"),
+                [("media_id", mediaID), ("pn", String(page)), ("ps", "40"),
                  ("order", "mtime"), ("platform", "web")]) else { break }
             let data = try await apiGET(url)
             let medias = JSONHelper.dictArray(data["medias"])
             if medias.isEmpty { break }
-            tracks += medias.compactMap(mapMedia)
-            if JSONHelper.int(data["has_more"]) != 1 && (data["has_more"] as? Bool) != true {
-                break
+            for track in medias.compactMap(mapMedia) where seenIDs.insert(track.id).inserted {
+                tracks.append(track)
             }
+            // has_more 明确为假即拉全；字段缺失时以不足一页为结束条件
+            if JSONHelper.int(data["has_more"]) == 0
+                || (data["has_more"] as? Bool) == false { break }
+            if data["has_more"] == nil, medias.count < 40 { break }
             page += 1
         }
         return tracks

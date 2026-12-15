@@ -306,32 +306,55 @@ enum QQMusicService {
             id: "qq-liked", title: "我喜欢", subtitle: "QQ 音乐收藏",
             artworkURL: nil, trackCount: nil
         ))
-        let data = try await musicu(
-            module: "music.musicasset.PlaylistBaseRead", method: "GetPlaylistByUin",
-            param: ["uin": cred.musicID, "offset": 0, "size": 200]
-        )
-        for item in JSONHelper.dictArray(JSONHelper.first(data, ["v_playlist", "playlist", "list"])) {
-            let dirID = JSONHelper.int(JSONHelper.first(item, ["dirid", "dirId", "dir_id"])) ?? 0
-            if dirID == 201 { continue } // 我喜欢已单独列出
-            let tid = JSONHelper.string(JSONHelper.first(item, ["tid", "id", "dissid"])) ?? ""
-            let title = JSONHelper.string(JSONHelper.first(item, ["dirname", "name", "title"])) ?? "未命名歌单"
-            summaries.append(PlatformPlaylistSummary(
-                id: "qq-\(tid)-\(dirID)",
-                title: title,
-                subtitle: "我的歌单",
-                artworkURL: JSONHelper.string(JSONHelper.first(item, ["dirpicurl", "picurl", "cover", "logo"])),
-                trackCount: JSONHelper.int(JSONHelper.first(item, ["songnum", "song_num", "total"]))
-            ))
+        // 自建歌单真分页：每页 200 个，offset 递增拉全；安全上限 200 页，
+        // 触顶时仍返回已拉到的部分。按摘要 id 去重防分页重叠。
+        var seenIDs = Set<String>()
+        var offset = 0
+        var pages = 0
+        while pages < 200 {
+            let data = try await musicu(
+                module: "music.musicasset.PlaylistBaseRead", method: "GetPlaylistByUin",
+                param: ["uin": cred.musicID, "offset": offset, "size": 200]
+            )
+            let items = JSONHelper.dictArray(JSONHelper.first(data, ["v_playlist", "playlist", "list"]))
+            if items.isEmpty { break }
+            for item in items {
+                let dirID = JSONHelper.int(JSONHelper.first(item, ["dirid", "dirId", "dir_id"])) ?? 0
+                if dirID == 201 { continue } // 我喜欢已单独列出
+                let tid = JSONHelper.string(JSONHelper.first(item, ["tid", "id", "dissid"])) ?? ""
+                let summaryID = "qq-\(tid)-\(dirID)"
+                guard seenIDs.insert(summaryID).inserted else { continue }
+                let title = JSONHelper.string(JSONHelper.first(item, ["dirname", "name", "title"])) ?? "未命名歌单"
+                summaries.append(PlatformPlaylistSummary(
+                    id: summaryID,
+                    title: title,
+                    subtitle: "我的歌单",
+                    artworkURL: JSONHelper.string(JSONHelper.first(item, ["dirpicurl", "picurl", "cover", "logo"])),
+                    trackCount: JSONHelper.int(JSONHelper.first(item, ["songnum", "song_num", "total"]))
+                ))
+            }
+            offset += items.count
+            pages += 1
+            if items.count < 200 { break }
+            if let total = JSONHelper.int(JSONHelper.first(
+                    data, ["total", "total_num", "playlist_num", "count"])),
+               total > 0, offset >= total { break }
         }
-        // 收藏歌单（uin 传加密 euin）
+        // 收藏歌单（uin 传加密 euin）：每页 50 个分页拉全，安全上限 200 页；
+        // 保留容错——任一页失败就停，返回此前已拉到的部分，不影响自建歌单。
         if !cred.encryptUin.isEmpty {
-            if let favData = try? await musicu(
-                module: "music.musicasset.PlaylistFavRead", method: "CgiGetPlaylistFavInfo",
-                param: ["uin": cred.encryptUin, "offset": 0, "size": 50]
-            ) {
-                for item in JSONHelper.dictArray(JSONHelper.first(favData, ["v_list", "list", "v_playlist"])) {
+            var favOffset = 0
+            var favPages = 0
+            while favPages < 200 {
+                guard let favData = try? await musicu(
+                    module: "music.musicasset.PlaylistFavRead", method: "CgiGetPlaylistFavInfo",
+                    param: ["uin": cred.encryptUin, "offset": favOffset, "size": 50]
+                ) else { break }
+                let items = JSONHelper.dictArray(JSONHelper.first(favData, ["v_list", "list", "v_playlist"]))
+                if items.isEmpty { break }
+                for item in items {
                     let tid = JSONHelper.string(JSONHelper.first(item, ["tid", "id", "dissid"])) ?? ""
-                    guard !tid.isEmpty else { continue }
+                    guard !tid.isEmpty, seenIDs.insert("qqfav-\(tid)").inserted else { continue }
                     summaries.append(PlatformPlaylistSummary(
                         id: "qqfav-\(tid)",
                         title: JSONHelper.string(JSONHelper.first(item, ["name", "title", "dirname"])) ?? "收藏歌单",
@@ -340,6 +363,12 @@ enum QQMusicService {
                         trackCount: JSONHelper.int(JSONHelper.first(item, ["songnum", "song_num", "total"]))
                     ))
                 }
+                favOffset += items.count
+                favPages += 1
+                if items.count < 50 { break }
+                if let total = JSONHelper.int(JSONHelper.first(
+                        favData, ["total", "total_num", "fav_num", "count"])),
+                   total > 0, favOffset >= total { break }
             }
         }
         return summaries
@@ -364,18 +393,27 @@ enum QQMusicService {
                 "song_begin": 0, "song_num": 300, "onlysonglist": 0
             ]
         }
+        // 真分页：每页 song_num=300，song_begin 按实际返回数递增；
+        // 安全上限 20000 首，触顶时仍返回已拉到的部分。
         var tracks: [Track] = []
         var begin = 0
-        while true {
+        while begin < 20000 {
             param["song_begin"] = begin
             let data = try await musicu(
                 module: "music.srfDissInfo.DissInfo", method: "CgiGetDiss", param: param
             )
             let songs = JSONHelper.dictArray(JSONHelper.first(data, ["songlist", "song_list", "list"]))
+            if songs.isEmpty { break }
             tracks += songs.compactMap(mapSong)
-            let total = JSONHelper.int(JSONHelper.first(data, ["total_song_num", "total"])) ?? tracks.count
             begin += songs.count
-            if songs.isEmpty || begin >= total || begin >= 1000 { break }
+            // 有总数时以总数为准；总数缺失时以「返回数 < song_num」为结束条件，
+            // 避免把已拉数误当总数而只拉第一页。
+            if let total = JSONHelper.int(JSONHelper.first(data, ["total_song_num", "total"])),
+               total > 0 {
+                if begin >= total { break }
+            } else if songs.count < 300 {
+                break
+            }
         }
         return tracks
     }

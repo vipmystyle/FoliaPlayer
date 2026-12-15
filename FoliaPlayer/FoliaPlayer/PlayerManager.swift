@@ -13,8 +13,26 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var rate: Float = 1.0
     @Published var shuffle: Bool = false
     @Published var repeatMode: RepeatMode = .all
-    @Published var lyrics: [LyricLine] = []
-    @Published var lyricOffset: Double = 0
+    @Published var lyrics: [LyricLine] = [] {
+        didSet { updateLyricIndex() }
+    }
+    /// 当前高亮歌词行（-1 = 前奏/无歌词/试听不做同步）。
+    /// 缓存为存储属性：由 0.05 秒采样二分查找更新，仅变化时赋值，
+    /// 避免旧计算属性在每次 View 求值时线性扫描并反复触发刷新。
+    @Published private(set) var currentLyricIndex: Int = -1
+    /// 当前实际播放的是否为试听片段（标记或启发式判定），
+    /// 试听时关闭同步高亮并在播放页提示。
+    @Published private(set) var isPreviewPlayback: Bool = false
+    /// 歌词偏移（秒，正数提前）。用户手动调整时按 track.id 持久化为每曲覆盖；
+    /// 切歌时由 beginPlayback/扶正处加载「每曲覆盖 ?? 全局默认(+0.1)」。
+    @Published var lyricOffset: Double = 0.1 {
+        didSet {
+            if !suppressOffsetPersist, let track = currentTrack {
+                AppSettings.shared.setLyricOffsetOverride(lyricOffset, forTrackID: track.id)
+            }
+            updateLyricIndex()
+        }
+    }
     @Published var matchingTrackID: String? = nil
     @Published var matchErrorText: String? = nil
     /// 播放提示（如音质降档），几秒后自动消失
@@ -32,6 +50,19 @@ final class PlayerManager: NSObject, ObservableObject {
     private var player: AVPlayer?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    /// 精确播放位置（0.05 秒采样），供歌词索引与淡入淡出判定；
+    /// 对外发布的 currentTime 做节流，避免每帧刷新整个播放页。
+    private var preciseTime: Double = 0
+    /// 程序化加载偏移时不写每曲覆盖（否则全局默认会被固化成每曲值）
+    private var suppressOffsetPersist = false
+    /// 本曲是否已尝试过淡入淡出，防止失败后每个采样点重试（重试风暴）
+    private var crossfadeAttemptedForCurrent = false
+    /// repeat 关闭且播到队尾自然结束，点播放应从头重播
+    private var didFinishPlayback = false
+    private var wasPlayingBeforeInterruption = false
+    /// 本地封面缓存，避免 updateNowPlaying 反复解码同一文件
+    private var artworkCache: [String: UIImage] = [:]
     private var lyricsTask: Task<Void, Never>?
     private var matchTask: Task<Void, Never>?
 
@@ -40,19 +71,96 @@ final class PlayerManager: NSObject, ObservableObject {
         return queue[currentIndex]
     }
 
-    var currentLyricIndex: Int {
-        let t = currentTime + lyricOffset
+    /// 按精确位置二分查找当前歌词行，仅变化时赋值（减少无效刷新）。
+    /// 试听片段与全曲时间轴对不上，恒为 -1，不做假同步。
+    private func updateLyricIndex() {
         var index = -1
-        for (i, line) in lyrics.enumerated() {
-            if line.time <= t { index = i } else { break }
+        if !isPreviewPlayback, !lyrics.isEmpty {
+            let t = preciseTime + lyricOffset
+            var low = 0
+            var high = lyrics.count
+            while low < high {
+                let mid = (low + high) / 2
+                if lyrics[mid].time <= t {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            index = low - 1
         }
-        return index
+        if index != currentLyricIndex {
+            currentLyricIndex = index
+        }
+    }
+
+    /// 切歌时加载偏移：每曲覆盖优先，否则全局默认（默认 +0.1 秒提前量）。
+    private func loadLyricOffset(for track: Track) {
+        suppressOffsetPersist = true
+        lyricOffset = AppSettings.shared.effectiveLyricOffset(forTrackID: track.id)
+        suppressOffsetPersist = false
+    }
+
+    /// 清除本曲偏移覆盖，回到全局默认。
+    func resetLyricOffset() {
+        if let track = currentTrack {
+            AppSettings.shared.clearLyricOffsetOverride(forTrackID: track.id)
+        }
+        suppressOffsetPersist = true
+        lyricOffset = AppSettings.shared.defaultLyricOffset
+        suppressOffsetPersist = false
+    }
+
+    /// 试听判定：显式标记优先；未标记来源（如 Spotify，待协调者补标记）
+    /// 用启发式兜底——实际播放时长 ≤31 秒而曲目时长 >60 秒。
+    private func refreshPreviewFlag(for track: Track, actualDuration: Double?) {
+        var preview = track.isPreview || track.source == "apple" || track.source == "deezer"
+        if !preview, let actual = actualDuration, actual > 0, actual <= 31,
+           let full = track.duration, full > 60 {
+            preview = true
+        }
+        if preview != isPreviewPlayback {
+            isPreviewPlayback = preview
+            updateLyricIndex()
+        }
     }
 
     override init() {
         super.init()
         configureAudioSession()
         configureRemoteCommands()
+        configureInterruptionHandling()
+    }
+
+    /// 音频中断（来电、闹钟等）：开始时暂停并同步 isPlaying，
+    /// 结束且系统建议恢复、且中断前在播时自动续播。
+    private func configureInterruptionHandling() {
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] notification in
+            guard let self = self,
+                  let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+            if type == .began {
+                self.wasPlayingBeforeInterruption = self.isPlaying
+                self.player?.pause()
+                self.fadePlayer?.pause()
+                self.isPlaying = false
+                self.updateNowPlaying()
+            } else if type == .ended {
+                let rawOptions = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
+                if options.contains(.shouldResume), self.wasPlayingBeforeInterruption {
+                    self.player?.rate = self.rate
+                    if self.fadingToIndex != nil { self.fadePlayer?.rate = self.rate }
+                    self.isPlaying = true
+                    self.updateNowPlaying()
+                }
+                self.wasPlayingBeforeInterruption = false
+            }
+        }
     }
 
     private func configureAudioSession() {
@@ -86,6 +194,22 @@ final class PlayerManager: NSObject, ObservableObject {
     private func startCurrent() {
         guard let track = currentTrack else { return }
         cancelCrossfade()
+        // 取消上一首的解析/匹配任务，避免旧任务完成时清掉新曲目的指示
+        resolveTask?.cancel()
+        matchTask?.cancel()
+        matchingTrackID = nil
+        matchErrorText = nil
+        // 先清旧歌词/进度，避免解析/匹配期间还显示上一首的歌词与时间
+        lyricsTask?.cancel()
+        lyrics = []
+        preciseTime = 0
+        currentTime = 0
+        duration = track.duration ?? 0
+        didFinishPlayback = false
+        crossfadeAttemptedForCurrent = false
+        loadLyricOffset(for: track)
+        refreshPreviewFlag(for: track, actualDuration: nil)
+        updateLyricIndex()
         if track.resolveKey != nil {
             resolveAndPlay(track)
             return
@@ -178,9 +302,14 @@ final class PlayerManager: NSObject, ObservableObject {
         }
         player?.volume = 1
         AudioEnhancer.apply(to: item)
+        preciseTime = 0
         currentTime = 0
         duration = track.duration ?? 0
-        lyricOffset = 0
+        didFinishPlayback = false
+        crossfadeAttemptedForCurrent = false
+        loadLyricOffset(for: track)
+        refreshPreviewFlag(for: track, actualDuration: nil)
+        updateLyricIndex()
         player?.rate = rate
         isPlaying = true
 
@@ -190,17 +319,32 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     private func attachObservers(item: AVPlayerItem) {
+        // 0.05 秒采样保证歌词高亮及时；currentTime 发布节流到 0.25 秒，
+        // 歌词索引走 preciseTime，不受节流影响。
         timeObserver = player?.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
             guard let self = self else { return }
-            self.currentTime = CMTimeGetSeconds(time)
+            let seconds = CMTimeGetSeconds(time)
+            guard seconds.isFinite else { return }
+            self.preciseTime = seconds
+            var publishedTime = false
+            if abs(seconds - self.currentTime) >= 0.25 {
+                self.currentTime = seconds
+                publishedTime = true
+            }
             if let item = self.player?.currentItem {
                 let d = CMTimeGetSeconds(item.duration)
-                if d.isFinite, d > 0 { self.duration = d }
+                if d.isFinite, d > 0 {
+                    if abs(d - self.duration) > 0.5 { self.duration = d }
+                    if let track = self.currentTrack {
+                        self.refreshPreviewFlag(for: track, actualDuration: d)
+                    }
+                }
             }
-            self.updateNowPlayingTime()
+            self.updateLyricIndex()
+            if publishedTime { self.updateNowPlayingTime() }
             self.maybeStartCrossfade()
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -227,12 +371,14 @@ final class PlayerManager: NSObject, ObservableObject {
     private func maybeStartCrossfade() {
         let crossfade = AppSettings.shared.crossfadeSeconds
         guard crossfade >= 1, isPlaying, fadingToIndex == nil,
+              !crossfadeAttemptedForCurrent,
               duration > crossfade + 2,
-              duration - currentTime <= crossfade,
-              duration - currentTime > 0.5,
+              duration - preciseTime <= crossfade,
+              duration - preciseTime > 0.5,
               let nextIndex = peekNextIndex() else { return }
         let nextTrack = queue[nextIndex]
         fadingToIndex = nextIndex // 先占位，避免重复触发
+        crossfadeAttemptedForCurrent = true // 本曲只尝试一次，失败也不重试
         Task { [weak self] in
             var url = nextTrack.playbackURL
             var headers: [String: String] = [:]
@@ -263,10 +409,11 @@ final class PlayerManager: NSObject, ObservableObject {
                 fade.volume = 0
                 fade.rate = self.rate
                 self.fadePlayer = fade
-                let total = max(0.5, self.duration - self.currentTime)
+                let total = max(0.5, self.duration - self.preciseTime)
                 let start = Date()
                 self.fadeTimer?.invalidate()
-                self.fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
+                // 加入 .common mode：滚动歌词时 Timer 也能继续走，不卡淡入淡出
+                let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
                     guard let self = self, self.fadePlayer != nil else {
                         timer.invalidate()
                         return
@@ -276,6 +423,8 @@ final class PlayerManager: NSObject, ObservableObject {
                     self.fadePlayer?.volume = Float(progress)
                     if progress >= 1 { timer.invalidate() }
                 }
+                RunLoop.main.add(timer, forMode: .common)
+                self.fadeTimer = timer
             }
         }
     }
@@ -299,9 +448,8 @@ final class PlayerManager: NSObject, ObservableObject {
             let matched = await CrossMatchService.match(track)
             if Task.isCancelled { return }
             await MainActor.run {
-                guard let self = self else { return }
+                guard let self = self, self.currentTrack?.id == track.id else { return }
                 self.matchingTrackID = nil
-                guard self.currentTrack?.id == track.id else { return }
                 if let matched = matched {
                     if self.queue.indices.contains(self.currentIndex) {
                         self.queue[self.currentIndex] = matched
@@ -315,7 +463,17 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     func togglePlayPause() {
-        guard player != nil else { return }
+        // 解析/匹配期间 player 还是上一首，禁止播放避免串歌
+        guard player != nil, matchingTrackID == nil else { return }
+        if !isPlaying, didFinishPlayback {
+            // repeat 关闭播完后点播放：回到开头重播
+            didFinishPlayback = false
+            seek(to: 0)
+            player?.rate = rate
+            isPlaying = true
+            updateNowPlaying()
+            return
+        }
         if isPlaying {
             player?.pause()
             fadePlayer?.pause()
@@ -342,6 +500,7 @@ final class PlayerManager: NSObject, ObservableObject {
             currentIndex = 0
         } else {
             isPlaying = false
+            didFinishPlayback = true
             player?.pause()
             return
         }
@@ -377,9 +536,19 @@ final class PlayerManager: NSObject, ObservableObject {
             fadingToIndex = nil
             player?.volume = 1
             currentIndex = fadeIndex
+            didFinishPlayback = false
+            crossfadeAttemptedForCurrent = false
+            preciseTime = CMTimeGetSeconds(player?.currentTime() ?? .zero)
+            if !preciseTime.isFinite { preciseTime = 0 }
+            currentTime = preciseTime
             if let track = currentTrack, let item = player?.currentItem {
+                duration = track.duration ?? duration
+                loadLyricOffset(for: track)
+                refreshPreviewFlag(for: track, actualDuration: nil)
+                lyrics = []
                 attachObservers(item: item)
                 loadLyrics(for: track)
+                updateLyricIndex()
                 updateNowPlaying()
             }
             return
@@ -397,15 +566,32 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     func seek(to seconds: Double) {
-        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
-        player?.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-        currentTime = max(0, seconds)
-        updateNowPlaying()
+        // 钳制到 [0, duration]，完成回调里再设进度，避免 UI 先跳过去又弹回
+        var clamped = max(0, seconds)
+        if duration > 0 { clamped = min(clamped, duration) }
+        didFinishPlayback = false
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
+        guard let player = player else {
+            preciseTime = clamped
+            currentTime = clamped
+            updateLyricIndex()
+            return
+        }
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            guard let self = self, finished else { return }
+            self.preciseTime = clamped
+            self.currentTime = clamped
+            self.updateLyricIndex()
+            self.updateNowPlaying()
+        }
     }
 
     func setRate(_ newRate: Float) {
         rate = newRate
-        if isPlaying { player?.rate = newRate }
+        if isPlaying {
+            player?.rate = newRate
+            if fadingToIndex != nil { fadePlayer?.rate = newRate }
+        }
         updateNowPlaying()
     }
 
@@ -422,15 +608,17 @@ final class PlayerManager: NSObject, ObservableObject {
     private func loadLyrics(for track: Track) {
         lyrics = []
         lyricsTask?.cancel()
-        if let name = track.lyricsFileName {
-            let url = LibraryStore.documentsURL.appendingPathComponent(name)
-            if let text = try? String(contentsOf: url, encoding: .utf8) {
-                lyrics = LyricsParser.parse(text)
+        if let name = track.lyricsFileName,
+           let text = LibraryStore.readLyricsText(fileName: name) {
+            let lines = LyricsParser.parse(text)
+            if !lines.isEmpty {
+                lyrics = lines
                 return
             }
+            // 本地 .lrc 解析为空（编码/格式问题）：继续走网络兜底，不直接放弃
         }
         lyricsTask = Task { [weak self] in
-            let lines = await APIService.fetchLyrics(title: track.title, artist: track.artist)
+            let lines = await APIService.fetchLyrics(for: track)
             if Task.isCancelled { return }
             await MainActor.run {
                 guard let self = self, self.currentTrack?.id == track.id else { return }
@@ -488,9 +676,13 @@ final class PlayerManager: NSObject, ObservableObject {
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
 
-        if let localURL = track.localArtworkURL,
-           let image = UIImage(contentsOfFile: localURL.path) {
-            setArtwork(image, for: track)
+        if let localURL = track.localArtworkURL {
+            if let cached = artworkCache[localURL.path] {
+                setArtwork(cached, for: track)
+            } else if let image = UIImage(contentsOfFile: localURL.path) {
+                artworkCache[localURL.path] = image
+                setArtwork(image, for: track)
+            }
         } else if let urlString = track.artworkURL, let url = URL(string: urlString) {
             Task { [weak self] in
                 guard let (data, _) = try? await URLSession.shared.data(from: url),

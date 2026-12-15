@@ -17,6 +17,21 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     /// 格式如 "netease:12345" / "qq:mid|mediaMid" / "kugou:hash|albumId" /
     /// "bilibili:bvid|cid" / "subsonic:id" / "jellyfin:id"
     var resolveKey: String? = nil
+    /// 是否为 30 秒左右的试听片段（Apple / Deezer 试听等）。
+    /// 试听片段通常从歌曲中段截取，与全曲歌词时间轴对不上，
+    /// 播放器据此关闭歌词同步高亮并给出提示。
+    /// Spotify 试听已按 preview_url 标记；PlayerManager 另有
+    /// 「实际播放时长 ≤31 秒且曲目时长 >60 秒」的启发式兜底。
+    var isPreview: Bool = false
+
+    // 自定义解码（见文件下方 extension）：旧版本保存的 JSON 没有
+    // isPreview 键，合成 Decodable 即使属性有默认值也会因缺键抛错，
+    // 故必须用 decodeIfPresent 兼容旧数据。
+    enum CodingKeys: String, CodingKey {
+        case id, title, artist, album, artworkURL, artworkFileName
+        case streamURL, localFileName, lyricsFileName, duration
+        case source, externalURL, resolveKey, isPreview
+    }
 
     var sourceLabel: String {
         switch source {
@@ -33,6 +48,12 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
         case "migu": return "咪咕音乐"
         case "bilibili": return "Bilibili"
         case "manual": return "手动导入"
+        case "tidal": return "TIDAL"
+        case "soundcloud": return "SoundCloud"
+        case "applemusic": return "Apple Music"
+        case "fnmusic": return "飞牛音乐"
+        case "soda": return "汽水音乐"
+        case "bodian": return "波点音乐"
         default: return "本地"
         }
     }
@@ -55,6 +76,29 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     var localArtworkURL: URL? {
         guard let name = artworkFileName else { return nil }
         return LibraryStore.documentsURL.appendingPathComponent(name)
+    }
+}
+
+// 放在 extension 中实现自定义解码，避免抑制结构体成员初始化器
+// （各处 Track(id:title:...) 调用依赖成员初始化器）。
+extension Track {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        artist = try container.decode(String.self, forKey: .artist)
+        album = try container.decodeIfPresent(String.self, forKey: .album)
+        artworkURL = try container.decodeIfPresent(String.self, forKey: .artworkURL)
+        artworkFileName = try container.decodeIfPresent(String.self, forKey: .artworkFileName)
+        streamURL = try container.decodeIfPresent(String.self, forKey: .streamURL)
+        localFileName = try container.decodeIfPresent(String.self, forKey: .localFileName)
+        lyricsFileName = try container.decodeIfPresent(String.self, forKey: .lyricsFileName)
+        duration = try container.decodeIfPresent(Double.self, forKey: .duration)
+        source = try container.decode(String.self, forKey: .source)
+        externalURL = try container.decodeIfPresent(String.self, forKey: .externalURL)
+        resolveKey = try container.decodeIfPresent(String.self, forKey: .resolveKey)
+        // 旧数据无此键时按全曲处理
+        isPreview = try container.decodeIfPresent(Bool.self, forKey: .isPreview) ?? false
     }
 }
 

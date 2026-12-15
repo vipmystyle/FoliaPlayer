@@ -6,7 +6,8 @@ import Combine
 enum PlatformKind: String, CaseIterable, Identifiable {
     case netease, qq, kugou, migu, soda, bilibili
     case youtubeMusic, spotify, appleMusic, deezer, soundcloud, tidal
-    case navidrome, jellyfin, audius, local
+    case navidrome, jellyfin, fnmusic, audius, local
+    case bodian
 
     var id: String { rawValue }
 
@@ -28,6 +29,8 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         case .jellyfin: return "Jellyfin"
         case .audius: return "Audius"
         case .local: return "本地音乐"
+        case .bodian: return "波点音乐"
+        case .fnmusic: return "飞牛音乐"
         }
     }
 
@@ -49,6 +52,8 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         case .jellyfin: return "film"
         case .audius: return "dot.radiowaves.left.and.right"
         case .local: return "folder"
+        case .bodian: return "dot.radiowaves.up.forward"
+        case .fnmusic: return "externaldrive"
         }
     }
 
@@ -64,19 +69,25 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         case .bilibili:
             return "扫码登录，获取你的收藏夹并播放音频"
         case .migu:
-            return "暂无可靠的扫码登录方式，可粘贴公开歌单链接导入"
+            return "一键官方网页登录，获取你的歌单与收藏，按账号权益播放"
         case .soda:
-            return "暂无可靠的扫码登录方式，可手动粘贴曲目列表导入"
+            return "扫码协议需官方安全组件，暂用手动粘贴曲目列表导入（不做假登录）"
         case .youtubeMusic:
-            return "官方授权登录（高级设置里填凭证），读你的播放列表"
+            return "一键官方网页登录，获取全部歌单与喜欢的歌曲（该平台无第三方扫码）"
         case .spotify:
             return "官方授权登录（高级设置里填 Client ID），读个人歌单与收藏"
         case .appleMusic:
-            return "已接入：在线页 Apple 30 秒官方试听 + 同步歌词"
+            return "一键官方网页登录读个人歌单；在线页另有 30 秒官方试听"
         case .deezer:
             return "已接入：公开搜索 + 30 秒试听，无需登录"
-        case .soundcloud, .tidal:
-            return "暂无个人扫码/授权接入，可手动粘贴曲目列表导入"
+        case .soundcloud:
+            return "一键官方网页登录，获取全部歌单与喜欢（该平台无扫码）"
+        case .tidal:
+            return "扫码登录（设备码），获取全部歌单与收藏，按账号权益播放"
+        case .bodian:
+            return "扫码签名协议未公开，暂用手动粘贴曲目列表导入（不做假登录）"
+        case .fnmusic:
+            return "填飞牛 NAS 地址与账号，个人歌单 / 红心 / 全曲播放"
         case .navidrome:
             return "填自建服务器地址与账号，个人歌单 / 收藏 / 全曲播放"
         case .jellyfin:
@@ -91,7 +102,7 @@ enum PlatformKind: String, CaseIterable, Identifiable {
     /// 是否支持扫码登录。
     var supportsQRLogin: Bool {
         switch self {
-        case .netease, .qq, .kugou, .bilibili: return true
+        case .netease, .qq, .kugou, .bilibili, .tidal: return true
         default: return false
         }
     }

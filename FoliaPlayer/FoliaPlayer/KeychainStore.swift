@@ -70,7 +70,12 @@ enum CredentialKeys {
         case .bilibili: return [bilibiliMid]
         case .spotify:
             return [spotifyClientID, spotifyAccessToken, spotifyRefreshToken, spotifyTokenExpiry]
-        case .youtubeMusic: return [youtubeAPIKey, youtubeOAuthToken]
+        case .youtubeMusic: return [youtubeAPIKey, youtubeOAuthToken, "ytm.cookies"]
+        case .tidal: return ["tidal.accessToken", "tidal.refreshToken", "tidal.userID", "tidal.countryCode", "tidal.tokenExpiry"]
+        case .soundcloud: return ["soundcloud.oauthToken", "soundcloud.userID"]
+        case .appleMusic: return ["applemusic.mediaUserToken", "applemusic.developerToken", "applemusic.cookies"]
+        case .migu: return ["migu.pacmtoken", "migu.cookies"]
+        case .fnmusic: return ["fnmusic.baseURL", "fnmusic.token", "fnmusic.username", "fnmusic.nickname"]
         case .navidrome: return [subsonicPassword]
         case .jellyfin: return [jellyfinPassword, jellyfinToken]
         default: return []

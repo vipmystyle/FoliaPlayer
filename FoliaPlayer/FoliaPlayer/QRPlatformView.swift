@@ -24,6 +24,7 @@ struct QRPlatformView: View {
     @State private var searchText = ""
     @State private var searchResults: [Track] = []
     @State private var isSearching = false
+    @State private var searchErrorText: String?
 
     var body: some View {
         List {
@@ -113,7 +114,10 @@ struct QRPlatformView: View {
                                 Text("搜索中…").foregroundColor(.secondary)
                             }
                         }
-                        ForEach(searchResults) { track in
+                        if let searchErrorText = searchErrorText {
+                            Text(searchErrorText).font(.caption).foregroundColor(.orange)
+                        }
+                        ForEach(Array(searchResults.enumerated()), id: \.offset) { _, track in
                             PlatformTrackRow(track: track, queue: searchResults)
                         }
                     }
@@ -186,7 +190,7 @@ struct QRPlatformView: View {
             } catch {
                 await MainActor.run {
                     isSearching = false
-                    errorText = error.localizedDescription
+                    searchErrorText = error.localizedDescription
                 }
             }
         }

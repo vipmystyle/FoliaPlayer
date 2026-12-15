@@ -4,50 +4,89 @@ struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ObservedObject private var settings = AppSettings.shared
     @State private var showQueue = false
     @State private var scrubbing = false
     @State private var scrubValue: Double = 0
+    /// 本地封面背景缓存：避免 background 每帧 UIImage(contentsOfFile:) 重复解码
+    @State private var cachedBackgroundImage: UIImage? = nil
+    @State private var cachedBackgroundKey: String? = nil
 
     var body: some View {
         ZStack {
             background
-            if let track = player.currentTrack {
-                if sizeClass == .regular {
-                    // iPad: artwork + controls on the left, lyrics on the right.
-                    HStack(alignment: .top, spacing: 28) {
-                        VStack(spacing: 18) {
+            GeometryReader { geo in
+                if let track = player.currentTrack {
+                    if geo.size.width >= 700 {
+                        // 宽屏（iPad / 分屏足够宽）：左封面控制，右歌词。
+                        // 用宽度断点而非 sizeClass，分屏窄窗时自动切回竖排。
+                        HStack(alignment: .top, spacing: 28) {
+                            VStack(spacing: 18) {
+                                topBar(track: track)
+                                ArtworkView(track: track,
+                                            size: min(320, geo.size.height * 0.45))
+                                titleBlock(track: track)
+                                controls
+                            }
+                            .frame(width: 380)
+                            lyricsArea
+                        }
+                        .padding(28)
+                    } else if verticalSizeClass == .compact {
+                        // iPhone 横屏：隐藏封面，歌词占满高度
+                        VStack(spacing: 10) {
                             topBar(track: track)
-                            ArtworkView(track: track, size: 320)
                             titleBlock(track: track)
+                            lyricsArea
+                                .frame(maxHeight: .infinity)
                             controls
                         }
-                        .frame(width: 380)
-                        lyricsArea
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 10)
+                    } else {
+                        // iPhone 竖屏：封面按屏高缩放，小屏手机给歌词留出空间，
+                        // 避免固定 220 把歌词区挤扁、当前行无法居中。
+                        VStack(spacing: 14) {
+                            topBar(track: track)
+                            ArtworkView(track: track,
+                                        size: min(220, geo.size.height * 0.26))
+                            titleBlock(track: track)
+                            lyricsArea
+                                .frame(maxHeight: .infinity)
+                            controls
+                        }
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 14)
                     }
-                    .padding(28)
                 } else {
-                    VStack(spacing: 14) {
-                        topBar(track: track)
-                        ArtworkView(track: track, size: 220)
-                        titleBlock(track: track)
-                        lyricsArea
-                            .frame(maxHeight: .infinity)
-                        controls
-                    }
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 14)
+                    Text("暂无播放")
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            } else {
-                Text("暂无播放")
-                    .foregroundColor(.white)
             }
         }
+        .onAppear { refreshBackgroundCache() }
+        .onChange(of: player.currentTrack?.id) { _ in refreshBackgroundCache() }
         .sheet(isPresented: $showQueue) {
             QueueView()
                 .environmentObject(player)
         }
+    }
+
+    /// 仅在切歌时解码一次本地封面作背景，之后复用缓存图。
+    private func refreshBackgroundCache() {
+        guard let track = player.currentTrack,
+              let localURL = track.localArtworkURL else {
+            cachedBackgroundImage = nil
+            cachedBackgroundKey = nil
+            return
+        }
+        if cachedBackgroundKey == localURL.path, cachedBackgroundImage != nil {
+            return
+        }
+        cachedBackgroundKey = localURL.path
+        cachedBackgroundImage = UIImage(contentsOfFile: localURL.path)
     }
 
     // MARK: - Background (blurred artwork + dark overlay)
@@ -56,8 +95,7 @@ struct NowPlayingView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let track = player.currentTrack {
-                if let localURL = track.localArtworkURL,
-                   let image = UIImage(contentsOfFile: localURL.path) {
+                if let image = cachedBackgroundImage {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFill()
@@ -106,7 +144,7 @@ struct NowPlayingView: View {
                 Divider()
                 Button("歌词提前 0.5 秒") { player.lyricOffset += 0.5 }
                 Button("歌词延后 0.5 秒") { player.lyricOffset -= 0.5 }
-                Button("歌词偏移清零") { player.lyricOffset = 0 }
+                Button("歌词偏移重置") { player.resetLyricOffset() }
                 Divider()
                 ForEach([Float(0.75), Float(1.0), Float(1.25), Float(1.5), Float(2.0)], id: \.self) { r in
                     Button("倍速 \(String(format: "%.2g", r))x") { player.setRate(r); settings.playbackRate = r }
@@ -143,88 +181,154 @@ struct NowPlayingView: View {
     }
 
     private var lyricsArea: some View {
-        Group {
-            if player.lyrics.isEmpty {
-                VStack(spacing: 10) {
-                    Image(systemName: "text.quote")
-                        .font(.system(size: 34))
-                        .foregroundColor(.white.opacity(0.6))
-                    Text("暂无同步歌词")
-                        .foregroundColor(.white.opacity(0.7))
-                    Text("在线歌曲会自动匹配歌词；本地歌曲可导入同名 .lrc 文件。")
-                        .font(.caption)
-                        .foregroundColor(.white.opacity(0.5))
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                if settings.lyricsTheme == .karaoke {
-                    scrollingLyrics(karaoke: true)
-                } else if settings.lyricsTheme == .focus {
-                    focusLyrics
+        VStack(spacing: 8) {
+            if player.isPreviewPlayback {
+                // 试听片段从中段截取，与全曲歌词对不上，明确提示且不做假同步
+                Text("试听片段，歌词无法同步对齐")
+                    .font(.caption)
+                    .foregroundColor(.white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.pink.opacity(0.45)))
+            }
+            Group {
+                if player.lyrics.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "text.quote")
+                            .font(.system(size: 34))
+                            .foregroundColor(.white.opacity(0.6))
+                        Text("暂无同步歌词")
+                            .foregroundColor(.white.opacity(0.7))
+                        Text("在线歌曲会自动匹配歌词；本地歌曲可导入同名 .lrc 文件。")
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.5))
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    scrollingLyrics(karaoke: false)
+                    if settings.lyricsTheme == .karaoke {
+                        scrollingLyrics(karaoke: true)
+                    } else if settings.lyricsTheme == .focus {
+                        focusLyrics
+                    } else {
+                        scrollingLyrics(karaoke: false)
+                    }
                 }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// 滚动到当前行并居中。index=-1（前奏/试听）滚到第 0 行；
+    /// 非动画版延后一帧执行，等布局完成后再滚，避免 onAppear 时滚不到位。
+    private func scrollToCurrent(proxy: ScrollViewProxy, animated: Bool) {
+        guard !player.lyrics.isEmpty else { return }
+        let target = max(0, player.currentLyricIndex)
+        if animated {
+            withAnimation(.easeInOut(duration: scrollAnimationDuration)) {
+                proxy.scrollTo(target, anchor: .center)
+            }
+        } else {
+            DispatchQueue.main.async {
+                proxy.scrollTo(target, anchor: .center)
             }
         }
     }
 
+    /// 滚动动画时长：按当前行与下一行间隔估算，
+    /// min(0.3, 行间隔*0.8)，下限 0.12 避免快歌时瞬间跳变。
+    private var scrollAnimationDuration: Double {
+        let index = player.currentLyricIndex
+        guard index >= 0, index + 1 < player.lyrics.count else { return 0.25 }
+        let interval = player.lyrics[index + 1].time - player.lyrics[index].time
+        guard interval > 0 else { return 0.25 }
+        return min(0.3, max(0.12, interval * 0.8))
+    }
+
     private func scrollingLyrics(karaoke: Bool) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(Array(player.lyrics.enumerated()), id: \.offset) { index, line in
-                        let isCurrent = index == player.currentLyricIndex
-                        Text(line.text)
-                            .font(.system(size: isCurrent ? 30 : 21, weight: isCurrent ? .bold : .regular))
-                            .foregroundColor(isCurrent ? .white : .white.opacity(0.45))
-                            .padding(.horizontal, karaoke && isCurrent ? 12 : 0)
-                            .padding(.vertical, karaoke && isCurrent ? 6 : 0)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(karaoke && isCurrent ? Color.pink.opacity(0.55) : Color.clear)
-                            )
-                            .scaleEffect(isCurrent ? 1.02 : 1.0, anchor: .leading)
-                            .animation(.easeInOut(duration: 0.25), value: player.currentLyricIndex)
-                            .id(index)
-                            .onTapGesture {
-                                player.seek(to: max(0, line.time - player.lyricOffset))
-                            }
+        // GeometryReader 取歌词视口高，上下 padding = H/2 - 行半高，
+        // 保证第一行/最后一行也能滚到正中央（旧固定 60 做不到）。
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        // 当前行下标只算一次，不在每行重复读取
+                        let currentIndex = player.currentLyricIndex
+                        ForEach(Array(player.lyrics.enumerated()), id: \.offset) { index, line in
+                            let isCurrent = index == currentIndex
+                            Text(line.text.isEmpty ? "♪" : line.text)
+                                .font(.system(size: isCurrent ? 30 : 21,
+                                              weight: isCurrent ? .bold : .regular))
+                                .foregroundColor(isCurrent ? .white : .white.opacity(0.45))
+                                .padding(.horizontal, karaoke && isCurrent ? 12 : 0)
+                                .padding(.vertical, karaoke && isCurrent ? 6 : 0)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .fill(karaoke && isCurrent ? Color.pink.opacity(0.55) : Color.clear)
+                                )
+                                .scaleEffect(isCurrent ? 1.02 : 1.0, anchor: .leading)
+                                .animation(.easeInOut(duration: 0.25), value: currentIndex)
+                                // 固定最小行高：当前行字号变大时不撑高整列、防跳变
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .id(index)
+                                .onTapGesture {
+                                    // 试听片段与全曲时间轴不对齐，点行跳转无意义
+                                    if !player.isPreviewPlayback {
+                                        player.seek(to: max(0, line.time - player.lyricOffset))
+                                    }
+                                }
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, max(60, geo.size.height / 2 - 22))
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 60)
-            }
-            .onChange(of: player.currentLyricIndex) { newIndex in
-                guard newIndex >= 0 else { return }
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    proxy.scrollTo(newIndex, anchor: .center)
+                .onAppear { scrollToCurrent(proxy: proxy, animated: false) }
+                .onChange(of: player.currentLyricIndex) { _ in
+                    scrollToCurrent(proxy: proxy, animated: true)
+                }
+                .onChange(of: player.lyrics.count) { _ in
+                    scrollToCurrent(proxy: proxy, animated: false)
+                }
+                .onChange(of: settings.lyricsTheme) { _ in
+                    scrollToCurrent(proxy: proxy, animated: false)
+                }
+                .onChange(of: geo.size.height) { _ in
+                    // 旋转/分屏改变视口高后重新居中当前行
+                    scrollToCurrent(proxy: proxy, animated: false)
                 }
             }
         }
     }
 
     private var focusLyrics: some View {
+        // 三行固定高度槽位：上一行/当前行/下一行各占固定高度，
+        // 长句靠 lineLimit + 缩小字号适配，切换时不上下跳动。
         VStack(spacing: 22) {
             Spacer()
             let idx = player.currentLyricIndex
-            if idx > 0 {
-                Text(player.lyrics[idx - 1].text)
-                    .font(.title3)
-                    .foregroundColor(.white.opacity(0.4))
-                    .multilineTextAlignment(.center)
-            }
-            Text(idx >= 0 ? player.lyrics[idx].text : "♪")
+            let count = player.lyrics.count
+            Text(idx > 0 && idx <= count ? player.lyrics[idx - 1].text : " ")
+                .font(.title3)
+                .foregroundColor(.white.opacity(0.4))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.6)
+                .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
+            Text(idx >= 0 && idx < count ? player.lyrics[idx].text : "♪")
                 .font(.system(size: 40, weight: .bold))
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .minimumScaleFactor(0.5)
+                .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 132)
                 .animation(.easeInOut(duration: 0.25), value: idx)
-            if idx + 1 < player.lyrics.count {
-                Text(player.lyrics[idx + 1].text)
-                    .font(.title3)
-                    .foregroundColor(.white.opacity(0.55))
-                    .multilineTextAlignment(.center)
-            }
+            Text(idx + 1 >= 0 && idx + 1 < count ? player.lyrics[idx + 1].text : " ")
+                .font(.title3)
+                .foregroundColor(.white.opacity(0.55))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .minimumScaleFactor(0.6)
+                .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

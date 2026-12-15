@@ -122,6 +122,11 @@ final class AppSettings: ObservableObject {
     @Published var playbackRate: Float {
         didSet { defaults.set(playbackRate, forKey: "settings.rate") }
     }
+    /// 全局默认歌词偏移（秒，正数 = 歌词提前高亮）。
+    /// 默认 +0.1 秒提前量，补偿解码/渲染延迟，让高亮略早于歌声到达。
+    @Published var defaultLyricOffset: Double {
+        didSet { defaults.set(defaultLyricOffset, forKey: "settings.defaultLyricOffset") }
+    }
 
     private let defaults = UserDefaults.standard
 
@@ -135,6 +140,39 @@ final class AppSettings: ObservableObject {
         appearance = AppearanceMode(rawValue: defaults.string(forKey: "settings.appearance") ?? "") ?? .dark
         let rate = defaults.float(forKey: "settings.rate")
         playbackRate = rate > 0 ? rate : 1.0
+        // 首次启动（无保存值）用 +0.1 秒提前量；用户调过则尊重保存值（含 0）
+        if defaults.object(forKey: "settings.defaultLyricOffset") == nil {
+            defaultLyricOffset = 0.1
+        } else {
+            defaultLyricOffset = defaults.double(forKey: "settings.defaultLyricOffset")
+        }
+    }
+
+    // MARK: - 每曲歌词偏移覆盖（按 track.id 存本机 UserDefaults）
+
+    private static let lyricOffsetsKey = "settings.lyricOffsetsByTrack"
+
+    /// 某曲单独调过的偏移；没调过返回 nil（用全局默认）。
+    func lyricOffsetOverride(forTrackID trackID: String) -> Double? {
+        let dict = defaults.dictionary(forKey: Self.lyricOffsetsKey) as? [String: Double]
+        return dict?[trackID]
+    }
+
+    func setLyricOffsetOverride(_ value: Double, forTrackID trackID: String) {
+        var dict = (defaults.dictionary(forKey: Self.lyricOffsetsKey) as? [String: Double]) ?? [:]
+        dict[trackID] = value
+        defaults.set(dict, forKey: Self.lyricOffsetsKey)
+    }
+
+    func clearLyricOffsetOverride(forTrackID trackID: String) {
+        var dict = (defaults.dictionary(forKey: Self.lyricOffsetsKey) as? [String: Double]) ?? [:]
+        dict.removeValue(forKey: trackID)
+        defaults.set(dict, forKey: Self.lyricOffsetsKey)
+    }
+
+    /// 某曲实际生效的偏移：每曲覆盖优先，否则全局默认。
+    func effectiveLyricOffset(forTrackID trackID: String) -> Double {
+        lyricOffsetOverride(forTrackID: trackID) ?? defaultLyricOffset
     }
 
     /// 当前网络下实际使用的音质档位（已解析“自动”）。

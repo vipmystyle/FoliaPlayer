@@ -56,6 +56,26 @@ enum PlatformPlaybackResolver {
                    let url = URL(string: text) {
                     return Resolved(url: url, notice: nil)
                 }
+            case "tidal":
+                if let result = try await TidalService.playbackURL(trackID: payload, quality: quality) {
+                    return Resolved(url: result.0, notice: downgradeNotice(requested: quality, actual: result.1))
+                }
+            case "soundcloud":
+                if let result = try await SoundCloudService.playbackURL(payload: payload, quality: quality) {
+                    return Resolved(url: result.0, notice: downgradeNotice(requested: quality, actual: result.1))
+                }
+            case "youtube":
+                if let result = try await YouTubeMusicService.playbackURL(videoID: payload, quality: quality) {
+                    return Resolved(url: result.0, notice: downgradeNotice(requested: quality, actual: result.1))
+                }
+            case "migu":
+                if let result = try await MiguService.playbackURL(payload: payload, quality: quality) {
+                    return Resolved(url: result.0, notice: downgradeNotice(requested: quality, actual: result.1))
+                }
+            case "fnmusic":
+                if let result = FnMusicService.playbackURL(trackGUID: payload, quality: quality) {
+                    return Resolved(url: result.0, notice: nil, headers: FnMusicService.streamHeaders())
+                }
             default:
                 return nil
             }
