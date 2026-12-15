@@ -238,7 +238,7 @@ enum AudioEnhancer {
             },
             unprepare: { _ in },
             process: { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
-                var flags: MTAudioProcessingTapFlags = 0
+                var flags: MTAudioProcessingTapFlags = []
                 let status = MTAudioProcessingTapGetSourceAudio(
                     tap, numberFrames, bufferListInOut, &flags, nil, numberFramesOut
                 )

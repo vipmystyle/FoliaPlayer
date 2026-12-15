@@ -4,9 +4,25 @@ struct PlatformsView: View {
     @Binding var selectedTab: Int
     @EnvironmentObject var importedStore: ImportedPlaylistStore
 
+
     var body: some View {
         NavigationView {
             List {
+                headerSection
+                qrLoginSection
+                authSection
+                serverSection
+                importSection
+                importedSection
+                privacySection
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("平台")
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private var headerSection: some View {
                 Section {
                     HStack(spacing: 14) {
                         AppIconView(size: 56)
@@ -20,7 +36,9 @@ struct PlatformsView: View {
                     }
                     .padding(.vertical, 4)
                 }
+    }
 
+    private var qrLoginSection: some View {
                 Section("扫码登录（推荐）") {
                     NavigationLink(destination: NetEaseView()) {
                         platformRow(.netease, status: PlatformAccount.statusText(.netease))
@@ -35,13 +53,15 @@ struct PlatformsView: View {
                         platformRow(.bilibili, status: PlatformAccount.statusText(.bilibili))
                     }
                 }
+    }
 
+    private var authSection: some View {
                 Section("授权登录 / 直接可用") {
                     NavigationLink(destination: SpotifyView()) {
                         platformRow(.spotify, status: SpotifyService.isLoggedIn ? "已登录" : "未登录")
                     }
                     NavigationLink(destination: YouTubeView()) {
-                        platformRow(.youtubeMusic, status: YouTubeService.apiKey != nil || YouTubeService.oauthToken != nil ? "已配置" : "未配置")
+                        platformRow(.youtubeMusic, status: (YouTubeService.apiKey != nil || YouTubeService.oauthToken != nil) ? "已配置" : "未配置")
                     }
                     NavigationLink(destination: DeezerSearchView()) {
                         platformRow(.deezer, status: "可直接搜索")
@@ -62,7 +82,9 @@ struct PlatformsView: View {
                         platformRow(.local, status: "去本地页")
                     }
                 }
+    }
 
+    private var serverSection: some View {
                 Section("自建音乐服务器") {
                     NavigationLink(destination: SubsonicView()) {
                         platformRow(.navidrome, status: SubsonicService.isConfigured ? "已配置" : "未配置")
@@ -71,7 +93,9 @@ struct PlatformsView: View {
                         platformRow(.jellyfin, status: JellyfinService.isConfigured ? "已配置" : "未配置")
                     }
                 }
+    }
 
+    private var importSection: some View {
                 Section("其他平台（链接 / 手动导入）") {
                     ForEach([PlatformKind.migu, .soda, .soundcloud, .tidal], id: \.id) { kind in
                         NavigationLink(destination: ImportPlaylistView(platform: kind)) {
@@ -82,7 +106,9 @@ struct PlatformsView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
+    }
 
+    private var importedSection: some View {
                 Section("已导入歌单") {
                     if importedStore.playlists.isEmpty {
                         Text("还没有导入的歌单。扫码登录的平台不需要导入，这里是兜底导入的歌单。")
@@ -104,19 +130,17 @@ struct PlatformsView: View {
                         }
                     }
                 }
+    }
 
+    private var privacySection: some View {
                 Section {
                     Label("不收集任何手机个人信息：无统计、无广告、无追踪，登录只存本机钥匙串。",
                           systemImage: "lock.shield")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
-            }
-            .listStyle(.insetGrouped)
-            .navigationTitle("平台")
-        }
-        .navigationViewStyle(.stack)
     }
+
 
     private func platformRow(_ kind: PlatformKind, status: String) -> some View {
         HStack(spacing: 12) {
@@ -325,7 +349,7 @@ struct PlatformPlaylistListSection: View {
                             if let image = phase.image {
                                 image.resizable().scaledToFill()
                             } else {
-                                Color(.secondarySystemBackground)
+                                Color(uiColor: .secondarySystemBackground)
                             }
                         }
                         .frame(width: 48, height: 48)
@@ -333,7 +357,7 @@ struct PlatformPlaylistListSection: View {
                         .cornerRadius(6)
                     } else {
                         ZStack {
-                            Color(.secondarySystemBackground)
+                            Color(uiColor: .secondarySystemBackground)
                             Image(systemName: "music.note.list")
                                 .foregroundColor(.secondary)
                         }

@@ -158,13 +158,12 @@ struct NowPlayingView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                switch settings.lyricsTheme {
-                case .flow:
-                    scrollingLyrics(karaoke: false)
-                case .karaoke:
+                if settings.lyricsTheme == .karaoke {
                     scrollingLyrics(karaoke: true)
-                case .focus:
+                } else if settings.lyricsTheme == .focus {
                     focusLyrics
+                } else {
+                    scrollingLyrics(karaoke: false)
                 }
             }
         }

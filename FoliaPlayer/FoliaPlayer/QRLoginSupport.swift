@@ -345,7 +345,7 @@ struct QRLoginView: View {
                             presentationMode.wrappedValue.dismiss()
                         }
                         return
-                    case .expired, .failed:
+                    case .expired, .failed(_):
                         return
                     case .waiting, .scanned:
                         continue

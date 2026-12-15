@@ -259,7 +259,7 @@ enum KugouService {
             let json = try await gateway(
                 path: "/v7/get_all_list",
                 router: "cloudlist.service.kugou.com",
-                params: ["plat": "1", "userid": Int64(credentials.userID) ?? 0, "token": credentials.token],
+                params: ["plat": "1", "userid": credentials.userID, "token": credentials.token],
                 body: body)
             let data = JSONHelper.dict(json["data"]) ?? [:]
             var items = JSONHelper.dictArray(data["info"])
