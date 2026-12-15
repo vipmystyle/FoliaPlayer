@@ -5,6 +5,9 @@ on:
   push:
     branches: [main, master]
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Build unsigned IPA (iOS/iPadOS 15+)
@@ -62,3 +65,15 @@ jobs:
           name: FoliaPlayer-unsigned-ipa
           path: FoliaPlayer/FoliaPlayer-unsigned.ipa
           if-no-files-found: error
+
+      - name: Publish IPA to Releases
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" FoliaPlayer/FoliaPlayer-unsigned.ipa \
+            --title "FoliaPlayer IPA ($TAG)" \
+            --notes "未签名 IPA，最低 iOS/iPadOS 15。请用 AltStore / Sideloadly 以免费 Apple ID 签名侧载，免费签名 7 天过期需刷新。" \
+            || gh release upload "$TAG" FoliaPlayer/FoliaPlayer-unsigned.ipa --clobber
+
