@@ -59,7 +59,7 @@ enum YouTubeMusicService {
         }
         let cookieString = picked
             .sorted { $0.key < $1.key }
-            .map { "\($0.key)=\($0.value.value)" }
+            .map { "\($0.key)=\($0.value)" }
             .joined(separator: "; ")
         // 先校验再落盘，避免校验失败时留下「假登录」状态
         guard await validateLogin(cookieString: cookieString) else {
