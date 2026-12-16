@@ -284,6 +284,9 @@ struct QRLoginView: View {
     @State private var pollTask: Task<Void, Never>?
 
     var body: some View {
+        // ScrollView + 码宽按屏宽缩放：小屏/横屏时不裁切、按钮够得着
+        GeometryReader { geo in
+        ScrollView {
         VStack(spacing: 18) {
             Text("\(platform.name)扫码登录")
                 .font(.title3).bold()
@@ -295,15 +298,15 @@ struct QRLoginView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 16)
                     .fill(Color.white)
-                    .frame(width: 280, height: 280)
+                    .frame(width: min(280, geo.size.width - 48), height: min(280, geo.size.width - 48))
                 if let image = displayImage {
                     Image(uiImage: image)
                         .interpolation(.none)
                         .resizable()
-                        .frame(width: 256, height: 256)
+                        .frame(width: min(256, geo.size.width - 72), height: min(256, geo.size.width - 72))
                     if state == .expired {
                         Color.black.opacity(0.55)
-                            .frame(width: 280, height: 280)
+                            .frame(width: min(280, geo.size.width - 48), height: min(280, geo.size.width - 48))
                             .cornerRadius(16)
                         VStack(spacing: 8) {
                             Text("二维码已过期")
@@ -347,6 +350,9 @@ struct QRLoginView: View {
                 .multilineTextAlignment(.center)
         }
         .padding(24)
+        .frame(maxWidth: .infinity)
+        }
+        }
         .onAppear { restart() }
         .onDisappear { pollTask?.cancel() }
         .sheet(isPresented: $showShare) {
@@ -485,6 +491,7 @@ struct AppIconView: View {
             }
         }
         .frame(width: size, height: size)
+        .clipped()
         .cornerRadius(size * 0.22)
         .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 3)
     }

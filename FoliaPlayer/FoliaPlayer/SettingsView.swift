@@ -14,8 +14,8 @@ struct SettingsView: View {
     @State private var refreshToken = 0
 
     private var appVersion: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String  ?? "6"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.1"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String  ?? "7"
         return "v\(version)（\(build)）"
     }
 
@@ -404,6 +404,9 @@ struct SettingsView: View {
             NavigationLink(destination: ChangelogView()) {
                 Label("版本更新说明", systemImage: "list.bullet.rectangle")
             }
+            Text("安装方式：未签名 IPA 可用 TrollStore 安装（永久签名、免 7 天刷新；TrollStore 仅支持部分 iOS 版本，如 15.0–16.6.1 及 17.0 等，以 TrollStore 官方说明为准），也可用 AltStore / Sideloadly 以免费 Apple ID 签名侧载（7 天需刷新）。")
+                .font(.caption)
+                .foregroundColor(.secondary)
             Text("沉浸式歌词音乐播放器。扫码登录网易云 / QQ / 酷狗 / Bilibili / TIDAL，一键授权 YouTube Music / Apple Music / SoundCloud / 咪咕等平台，获取你的个人歌单与收藏，按账号权益播放。QQ 音乐推荐微信扫码；QQ 账号扫码为实验性入口，最后一步协议未核实，可能无法完成登录。")
                 .font(.caption)
                 .foregroundColor(.secondary)
@@ -455,6 +458,10 @@ struct PrivacyView: View {
 struct ChangelogView: View {
     var body: some View {
         List {
+            Section("v1.5.1 — 播放页修复版") {
+                changelogRow("播放页横竖屏修复", "修复播放页内容超出屏幕、返回按钮被挤出界面外的问题：竖屏单栏、横屏双栏自适应，封面与歌词按屏幕尺寸缩放；左上角常驻关闭按钮，也可下拉顶栏关闭。")
+                changelogRow("TrollStore 安装", "未签名 IPA 可用 TrollStore 安装（永久签名、免 7 天刷新；仅支持部分 iOS 版本，以官方为准），AltStore / Sideloadly 方式不变。")
+            }
             Section("v1.5.0 — 同步与逐字歌词版") {
                 changelogRow("红心与歌单同步", "网易云 / QQ 音乐登录后，播放页与长按菜单可提交平台红心、添加到自建歌单；歌单页可新建歌单（网易云默认公开）、自建歌单可移除歌曲或删除歌单（删除前会二次确认）。结果未确认时会提示刷新确认，不要重复操作。本地收藏只存本机，与平台红心互不影响。")
                 changelogRow("逐字歌词", "酷狗、网易云在平台下发逐字数据时支持逐字高亮歌词与译文，无逐字数据时自动回退整行；QQ 歌词暂为整行。")

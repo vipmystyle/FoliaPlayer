@@ -8,7 +8,7 @@ Folia 风格的沉浸式歌词音乐播放器，原生 SwiftUI 通用版，iPhon
 
 **[⬇️ 下载最新版 FoliaPlayer-unsigned.ipa（Releases）](https://github.com/vipmystyle/FoliaPlayer/releases/latest)**
 
-> 这是**未签名** IPA，不能直接点开安装。请用 AltStore / Sideloadly 以你的免费 Apple ID 签名侧载（见下方第三步），免费签名 7 天过期需刷新。最低系统 iOS / iPadOS 15。
+> 这是**未签名** IPA，不能直接点开安装。可用 TrollStore 安装（永久签名、免 7 天刷新，仅支持部分 iOS 版本），或用 AltStore / Sideloadly 以免费 Apple ID 签名侧载（7 天需刷新），见下方第三步。最低系统 iOS / iPadOS 15。
 >
 > 如果 Releases 页还没有文件，也可以到 [Actions 构建页](https://github.com/vipmystyle/FoliaPlayer/actions/workflows/build-ipa.yml) 打开最近一次成功运行，在页面底部 Artifacts 处下载 `FoliaPlayer-unsigned-ipa`。
 
@@ -111,6 +111,11 @@ Folia 风格的沉浸式歌词音乐播放器，原生 SwiftUI 通用版，iPhon
 ## 7 天过期与刷新（免费签名的固有限制）
 
 - 免费 Apple ID 签名的 App **7 天后过期**，过期后打不开（数据还在，刷新后恢复）。
+
+### 方式 C：TrollStore（永久签名，免 7 天刷新）
+
+如果你的设备已安装 TrollStore，可直接用 TrollStore 打开 `FoliaPlayer-unsigned.ipa` 安装，永久签名、无需 7 天刷新。注意 TrollStore 仅支持部分 iOS 版本（如 15.0–16.6.1 及 17.0 等），以 TrollStore 官方说明为准；不支持的系统请用上面的 AltStore / Sideloadly 方式。
+
 - 刷新方法：Sideloadly 重新拖一次 IPA 安装覆盖即可；AltStore 在同一 Wi-Fi 下打开会自动/手动 Refresh 续期。
 - 免费账号同时最多侧载 3 个 App。
 - 如果以后有付费 Apple Developer 账号（$99/年），可以改走正式签名/TestFlight，1 年有效、不用每周刷新。

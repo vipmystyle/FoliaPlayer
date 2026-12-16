@@ -4,7 +4,6 @@ struct NowPlayingView: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @ObservedObject private var settings = AppSettings.shared
     @State private var showQueue = false
     @State private var scrubbing = false
@@ -28,57 +27,21 @@ struct NowPlayingView: View {
     @State private var likeErrorText: String? = nil
 
     var body: some View {
-        ZStack {
-            background
-            GeometryReader { geo in
-                if let track = player.currentTrack {
-                    if geo.size.width >= 700 {
-                        // 宽屏（iPad / 分屏足够宽）：左封面控制，右歌词。
-                        // 用宽度断点而非 sizeClass，分屏窄窗时自动切回竖排。
-                        HStack(alignment: .top, spacing: 28) {
-                            VStack(spacing: 18) {
-                                topBar(track: track)
-                                ArtworkView(track: track,
-                                            size: min(320, geo.size.height * 0.45))
-                                titleBlock(track: track)
-                                controls
-                            }
-                            .frame(width: 380)
-                            lyricsArea
-                        }
-                        .padding(28)
-                    } else if verticalSizeClass == .compact {
-                        // iPhone 横屏：隐藏封面，歌词占满高度
-                        VStack(spacing: 10) {
-                            topBar(track: track)
-                            titleBlock(track: track)
-                            lyricsArea
-                                .frame(maxHeight: .infinity)
-                            controls
-                        }
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 10)
-                    } else {
-                        // iPhone 竖屏：封面按屏高缩放，小屏手机给歌词留出空间，
-                        // 避免固定 220 把歌词区挤扁、当前行无法居中。
-                        VStack(spacing: 14) {
-                            topBar(track: track)
-                            ArtworkView(track: track,
-                                        size: min(220, geo.size.height * 0.26))
-                            titleBlock(track: track)
-                            lyricsArea
-                                .frame(maxHeight: .infinity)
-                            controls
-                        }
-                        .padding(.horizontal, 22)
-                        .padding(.vertical, 14)
-                    }
-                } else {
-                    Text("暂无播放")
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
+        // 根因修复：旧版 background 的 scaledToFill 图片未限尺寸，
+        // 在 ZStack 里把整个容器撑到图片原始尺寸（远超屏宽），
+        // GeometryReader 因此误判为宽屏、套用双栏，返回按钮被挤出屏外。
+        // 现在 GeometryReader 只取安全区尺寸，背景图被钳制在屏幕尺寸内，
+        // 内容再显式 frame 到 geo 尺寸，任何子视图都撑不宽容器。
+        GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                background
+                content(geo: geo)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                closeButton
+                    .padding(.leading, 12)
+                    .padding(.top, 6)
             }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .onAppear {
             refreshBackgroundCache()
@@ -110,6 +73,91 @@ struct NowPlayingView: View {
         }
     }
 
+    /// 常驻关闭按钮：独立 overlay 在安全区左上角，
+    /// 不依赖各布局分支，竖屏/横屏/iPad 都可见可点（44pt 点击区）。
+    private var closeButton: some View {
+        Button {
+            dismiss()
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.body.bold())
+                .foregroundColor(.white)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Color.black.opacity(0.35)))
+                .contentShape(Circle())
+        }
+        .accessibilityLabel("关闭播放页")
+    }
+
+    @ViewBuilder
+    private func content(geo: GeometryProxy) -> some View {
+        if let track = player.currentTrack {
+            if geo.size.width >= 700 && geo.size.height >= 500 {
+                // 宽屏（iPad / 分屏足够宽高）：左封面控制，右歌词。
+                // 双条件断点：iPhone 横屏宽 852 但高仅约 393，不进此分支。
+                // 左栏宽随屏宽缩放，封面按剩余高度缩放，底部控制不被裁。
+                HStack(alignment: .top, spacing: 24) {
+                    VStack(spacing: 14) {
+                        topBar(track: track)
+                        ArtworkView(track: track,
+                                    size: min(320,
+                                              geo.size.width * 0.38,
+                                              max(120, geo.size.height - 440)))
+                        titleBlock(track: track)
+                        controls()
+                    }
+                    .frame(width: min(380, geo.size.width * 0.44))
+                    lyricsArea
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+                .frame(width: geo.size.width, height: geo.size.height)
+            } else if geo.size.width > geo.size.height {
+                // iPhone 横屏：双栏，左控制列宽按比例，右歌词；
+                // 不放封面，高度只给标题+控制，底部行不贴边出界。
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(spacing: 10) {
+                        topBar(track: track)
+                        titleBlock(track: track)
+                        Spacer(minLength: 0)
+                        controls(compact: true)
+                    }
+                    .frame(width: min(400, geo.size.width * 0.46),
+                           height: geo.size.height - 20)
+                    lyricsArea
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .frame(width: geo.size.width, height: geo.size.height)
+            } else {
+                // 竖屏单栏：封面按屏高/屏宽双限缩放，歌词占剩余高度，
+                // 全部在安全区内，长标题截断不撑宽。
+                VStack(spacing: 12) {
+                    topBar(track: track)
+                    ArtworkView(track: track,
+                                size: max(80, min(220,
+                                          geo.size.height * 0.24,
+                                          geo.size.width - 96)))
+                    titleBlock(track: track)
+                    lyricsArea
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    controls()
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 10)
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+        } else {
+            VStack(spacing: 16) {
+                Text("暂无播放")
+                    .foregroundColor(.white)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
     /// 仅在切歌时解码一次本地封面作背景，之后复用缓存图。
     private func refreshBackgroundCache() {
         guard let track = player.currentTrack,
@@ -128,49 +176,57 @@ struct NowPlayingView: View {
     // MARK: - Background (blurred artwork + dark overlay)
 
     private var background: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if let track = player.currentTrack {
-                if let image = cachedBackgroundImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
+        // 背景图必须钳制在屏幕尺寸内：GeometryReader(ignoresSafeArea)
+        // 给出全屏尺寸，图片显式 frame 到该尺寸并 clipped，
+        // scaledToFill 的溢出部分只裁剪、绝不撑大布局容器。
+        GeometryReader { geo in
+            ZStack {
+                Color.black
+                if let track = player.currentTrack {
+                    if let image = cachedBackgroundImage {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .blur(radius: 60)
+                            .opacity(0.75)
+                    } else if let urlString = track.artworkURL,
+                              let url = URL(string: urlString) {
+                        AsyncImage(url: url) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFill()
+                            } else {
+                                Color.purple
+                            }
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
                         .blur(radius: 60)
                         .opacity(0.75)
-                        .ignoresSafeArea()
-                } else if let urlString = track.artworkURL, let url = URL(string: urlString) {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFill()
-                        } else {
-                            Color.purple
-                        }
                     }
-                    .blur(radius: 60)
-                    .opacity(0.75)
-                    .ignoresSafeArea()
                 }
+                Color.black.opacity(0.45)
             }
-            Color.black.opacity(0.45).ignoresSafeArea()
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
+        .ignoresSafeArea()
     }
 
     // MARK: - Pieces
 
     private func topBar(track: Track) -> some View {
-        HStack {
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.title3)
-                    .foregroundColor(.white)
-            }
-            Spacer()
+        // 关闭按钮是独立 overlay（左上角），这里预留其位置，
+        // 来源标签居中截断，菜单固定 44pt 点击区。
+        HStack(spacing: 8) {
+            Spacer(minLength: 52)
             Text(track.sourceLabel)
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.8))
-            Spacer()
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 8)
             Menu {
                 Picker("歌词主题", selection: $settings.lyricsTheme) {
                     ForEach(LyricsTheme.allCases, id: \.self) { t in
@@ -189,8 +245,21 @@ struct NowPlayingView: View {
                 Image(systemName: "ellipsis.circle")
                     .font(.title3)
                     .foregroundColor(.white)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("播放页菜单")
         }
+        .frame(height: 44)
+        // 顶栏下拉关闭（与关闭按钮并存，fullScreenCover 无系统下滑手势）
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    if value.translation.height > 70 {
+                        dismiss()
+                    }
+                }
+        )
     }
 
     private func titleBlock(track: Track) -> some View {
@@ -200,12 +269,15 @@ struct NowPlayingView: View {
                     .font(.title2).bold()
                     .foregroundColor(.white)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(track.artist)
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.75))
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(-1)
             // 平台红心（写回网易云 / QQ 音乐账号）：仅平台支持写入时显示，
             // 与本地收藏的实心/空心爱心用圆圈款区分
             if PlatformWriteActions.canWrite(track: track) {
@@ -217,6 +289,8 @@ struct NowPlayingView: View {
                         .font(.title3)
                         .foregroundColor(platformLiked == true ? .red : .white)
                         .opacity(platformLikeBusy ? 0.4 : 1)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
                 .disabled(platformLikeBusy)
                 .accessibilityLabel(platformLiked == true
@@ -228,6 +302,8 @@ struct NowPlayingView: View {
                 Image(systemName: library.isFavorite(track) ? "heart.fill" : "heart")
                     .font(.title3)
                     .foregroundColor(library.isFavorite(track) ? .pink : .white)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("本地收藏")
         }
@@ -337,6 +413,8 @@ struct NowPlayingView: View {
                 // 试听片段从中段截取，与全曲歌词对不上，明确提示且不做假同步
                 Text("试听片段，歌词无法同步对齐")
                     .font(.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundColor(.white.opacity(0.85))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -421,6 +499,7 @@ struct NowPlayingView: View {
                                 .font(.system(size: isCurrent ? 30 : 21,
                                               weight: isCurrent ? .bold : .regular))
                                 .foregroundColor(isCurrent ? .white : .white.opacity(0.45))
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 if isCurrent, let translation = line.translation,
                                    !translation.isEmpty {
                                     Text(translation)
@@ -434,7 +513,7 @@ struct NowPlayingView: View {
                                 RoundedRectangle(cornerRadius: 10)
                                     .fill(karaoke && isCurrent ? Color.pink.opacity(0.55) : Color.clear)
                             )
-                            .scaleEffect(isCurrent ? 1.02 : 1.0, anchor: .leading)
+                            .scaleEffect(isCurrent ? 1.0 : 1.0, anchor: .leading)
                             .animation(.easeInOut(duration: 0.25), value: currentIndex)
                             // 固定最小行高：当前行字号变大时不撑高整列、防跳变
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -469,9 +548,11 @@ struct NowPlayingView: View {
     }
 
     private var focusLyrics: some View {
-        // 三行固定高度槽位：上一行/当前行/下一行各占固定高度，
+        // 三行槽位按可用高度缩放（短屏/横屏不溢出重叠），
         // 长句靠 lineLimit + 缩小字号适配，切换时不上下跳动。
-        VStack(spacing: 22) {
+        GeometryReader { geo in
+        let scale = min(1, max(0.45, geo.size.height / 320))
+        VStack(spacing: 22 * scale) {
             Spacer()
             let idx = player.currentLyricIndex
             let count = player.lyrics.count
@@ -481,7 +562,7 @@ struct NowPlayingView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .minimumScaleFactor(0.6)
-                .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
+                .frame(maxWidth: .infinity, minHeight: 56 * scale, maxHeight: 56 * scale)
             VStack(spacing: 6) {
                 Group {
                     if idx >= 0 && idx < count {
@@ -507,10 +588,10 @@ struct NowPlayingView: View {
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                         .minimumScaleFactor(0.6)
-                        .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
+                        .frame(maxWidth: .infinity, minHeight: 28 * scale, maxHeight: 28 * scale)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 132)
+            .frame(maxWidth: .infinity, minHeight: 132 * scale, maxHeight: 132 * scale)
             .animation(.easeInOut(duration: 0.25), value: idx)
             Text(idx + 1 >= 0 && idx + 1 < count ? player.lyrics[idx + 1].text : " ")
                 .font(.title3)
@@ -518,15 +599,16 @@ struct NowPlayingView: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .minimumScaleFactor(0.6)
-                .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
+                .frame(maxWidth: .infinity, minHeight: 56 * scale, maxHeight: 56 * scale)
             Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: geo.size.width, height: geo.size.height)
         .padding(.horizontal, 8)
+        }
     }
 
-    private var controls: some View {
-        VStack(spacing: 12) {
+    private func controls(compact: Bool = false) -> some View {
+        VStack(spacing: compact ? 8 : 12) {
             VStack(spacing: 4) {
                 Slider(
                     value: Binding(
@@ -553,7 +635,7 @@ struct NowPlayingView: View {
                 .foregroundColor(.white.opacity(0.75))
             }
 
-            HStack(spacing: 30) {
+            HStack(spacing: compact ? 20 : 24) {
                 Button {
                     player.toggleShuffle()
                 } label: {
@@ -574,7 +656,7 @@ struct NowPlayingView: View {
                     player.togglePlayPause()
                 } label: {
                     Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 64))
+                        .font(.system(size: compact ? 54 : 60))
                         .foregroundColor(.white)
                 }
                 Button {
@@ -599,7 +681,9 @@ struct NowPlayingView: View {
                     Image(systemName: "radio")
                     Text("私人 FM · 点下一首跳过（暂不支持「不喜欢」反馈）")
                         .lineLimit(1)
-                    Spacer()
+                        .minimumScaleFactor(0.75)
+                        .layoutPriority(-1)
+                    Spacer(minLength: 4)
                     Button("退出 FM") {
                         player.stopFM()
                     }
@@ -612,12 +696,14 @@ struct NowPlayingView: View {
                 .background(Capsule().fill(Color.pink.opacity(0.45)))
             }
 
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Text("倍速 \(String(format: "%.2g", player.rate))x · \(player.repeatMode.rawValue)")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.65))
                     .lineLimit(1)
-                Spacer()
+                    .minimumScaleFactor(0.8)
+                    .layoutPriority(-1)
+                Spacer(minLength: 4)
                 sleepTimerMenu
                 AirPlayRoutePickerView()
                     .frame(width: 28, height: 28)

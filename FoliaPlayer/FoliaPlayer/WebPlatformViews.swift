@@ -200,6 +200,8 @@ struct AccountPlatformView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(PlatformAccount.statusText(platform))
                                 .font(.subheadline).bold()
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             Text("点下面的歌单即可听歌，音质在「设置」里选。")
                                 .font(.caption)
                                 .foregroundColor(.secondary)

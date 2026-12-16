@@ -11,7 +11,7 @@ struct SearchView: View {
 
     private var columns: [GridItem] {
         if sizeClass == .regular {
-            return [GridItem(.adaptive(minimum: 340), spacing: 8)]
+            return [GridItem(.adaptive(minimum: 300), spacing: 8)]
         }
         return [GridItem(.flexible())]
     }

@@ -100,6 +100,11 @@ Folia 风格的沉浸式歌词音乐播放器，原生 SwiftUI 通用版，iPhon
 ## 7 天过期与刷新（免费签名的固有限制）
 
 - 免费 Apple ID 签名的 App **7 天后过期**，过期后打不开（数据还在，刷新后恢复）。
+
+### 方式 C：TrollStore（永久签名，免 7 天刷新）
+
+如果你的设备已安装 TrollStore，可直接用 TrollStore 打开 `FoliaPlayer-unsigned.ipa` 安装，永久签名、无需 7 天刷新。注意 TrollStore 仅支持部分 iOS 版本（如 15.0–16.6.1 及 17.0 等），以 TrollStore 官方说明为准；不支持的系统请用上面的 AltStore / Sideloadly 方式。
+
 - 刷新方法：Sideloadly 重新拖一次 IPA 安装覆盖即可；AltStore 在同一 Wi-Fi 下打开会自动/手动 Refresh 续期。
 - 免费账号同时最多侧载 3 个 App。
 - 如果以后有付费 Apple Developer 账号（$99/年），可以改走正式签名/TestFlight，1 年有效、不用每周刷新。
