@@ -102,10 +102,25 @@ extension Track {
     }
 }
 
+/// 逐字歌词中的单个字/词。start/end 为秒（与 LyricLine.time 同一时间轴，
+/// 已应用歌词文件 offset）。text 保留尾随空格，拼接即整行文本。
+struct LyricWord: Equatable {
+    var text: String
+    var start: Double
+    var end: Double
+}
+
 struct LyricLine: Identifiable, Equatable {
     var id: Int { Int(time * 1000) }
     var time: Double
     var text: String
+    /// 行结束时间（秒）。逐字格式（YRC/KRC/QRC）行头带时长时填；
+    /// 行级 LRC 无此信息，为 nil，渲染/同步不依赖它。
+    var endTime: Double? = nil
+    /// 逐字时间轴。为空表示行级歌词，渲染回退整行着色。
+    var words: [LyricWord] = []
+    /// 该行译文（网易 ytlrc/tlyric、酷狗 KRC language 段），无则 nil。
+    var translation: String? = nil
 }
 
 enum RepeatMode: String, CaseIterable {

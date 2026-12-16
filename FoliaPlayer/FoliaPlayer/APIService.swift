@@ -100,41 +100,82 @@ enum APIService {
 
     // MARK: - 歌词获取（平台歌词优先，LRCLIB 兜底，带内存缓存）
 
-    /// 内存缓存：key = 歌名|歌手|时长（秒取整），避免切回同一首时重复请求。
+    /// 内存缓存，避免切回同一首时重复请求。平台曲目用 resolveKey 作键：
+    /// 同一首歌在不同平台的歌词质量不同（逐字/行级/译文），
+    /// 不能让先缓存的行级结果挡住另一平台的逐字结果；
+    /// 无 resolveKey 的曲目用歌名|歌手|时长（秒取整）。
     private static var lyricsCache: [String: [LyricLine]] = [:]
+    /// 兜底结果（平台行级回退 / LRCLIB）的过期时刻；
+    /// 平台确定结果不设过期。兜底只短暂缓存，避免挡住
+    /// 之后能拿到的逐字歌词。
+    private static var lyricsCacheExpiry: [String: Date] = [:]
+    private static var lyricsCacheOrder: [String] = []
+    private static let lyricsCacheLimit = 100
+    private static let lyricsFallbackTTL: TimeInterval = 600
     private static let lyricsCacheLock = NSLock()
 
-    private static func cacheKey(title: String, artist: String, duration: Double?) -> String {
-        "\(title)|\(artist)|\(Int((duration ?? 0).rounded()))"
+    private static func cacheKey(for track: Track) -> String {
+        if let resolveKey = track.resolveKey, !resolveKey.isEmpty {
+            return resolveKey
+        }
+        return "\(track.title)|\(track.artist)|\(Int((track.duration ?? 0).rounded()))"
     }
 
     private static func cachedLyrics(forKey key: String) -> [LyricLine]? {
         lyricsCacheLock.lock()
         defer { lyricsCacheLock.unlock() }
+        if let expiry = lyricsCacheExpiry[key], expiry <= Date() {
+            lyricsCache.removeValue(forKey: key)
+            lyricsCacheExpiry.removeValue(forKey: key)
+            lyricsCacheOrder.removeAll { $0 == key }
+            return nil
+        }
         return lyricsCache[key]
     }
 
-    private static func storeLyrics(_ lines: [LyricLine], forKey key: String) {
+    /// definitive=true 为平台确定结果（逐字 / QQ 行级），长期缓存；
+    /// false 为兜底结果，只缓存 lyricsFallbackTTL 秒。
+    private static func storeLyrics(_ lines: [LyricLine], forKey key: String,
+                                    definitive: Bool) {
         guard !lines.isEmpty else { return }
         lyricsCacheLock.lock()
         defer { lyricsCacheLock.unlock() }
         lyricsCache[key] = lines
+        if definitive {
+            lyricsCacheExpiry.removeValue(forKey: key)
+        } else {
+            lyricsCacheExpiry[key] = Date().addingTimeInterval(lyricsFallbackTTL)
+        }
+        lyricsCacheOrder.removeAll { $0 == key }
+        lyricsCacheOrder.append(key)
+        while lyricsCache.count > lyricsCacheLimit,
+              let oldest = lyricsCacheOrder.first {
+            lyricsCacheOrder.removeFirst()
+            lyricsCache.removeValue(forKey: oldest)
+            lyricsCacheExpiry.removeValue(forKey: oldest)
+        }
     }
 
-    /// 按曲目取歌词：网易/QQ 平台曲目优先用平台自家歌词（与播放版本同源、
-    /// 时间轴最准），失败回退 LRCLIB。酷狗歌词需先按 hash 查候选再下载，
-    /// 较复杂，暂跳过，直接走 LRCLIB。
+    /// 按曲目取歌词：平台曲目优先用平台自家歌词（与播放版本同源、
+    /// 时间轴最准），失败回退 LRCLIB。网易优先逐字 YRC、酷狗走
+    /// KRC 逐字通道，QQ 保持行级（QRC 解密未做，见下方 QQ 分支注释）。
     static func fetchLyrics(for track: Track) async -> [LyricLine] {
-        let key = cacheKey(title: track.title, artist: track.artist, duration: track.duration)
+        let key = cacheKey(for: track)
         if let cached = cachedLyrics(forKey: key) {
             return cached
         }
         var lines: [LyricLine] = []
-        if let platformLines = await fetchPlatformLyrics(for: track), !platformLines.isEmpty {
-            lines = platformLines
+        var definitive = false
+        if let platformResult = await fetchPlatformLyrics(for: track),
+           !platformResult.lines.isEmpty {
+            lines = platformResult.lines
+            definitive = platformResult.definitive
         } else {
             lines = await fetchLRCLIBLyrics(title: track.title, artist: track.artist,
                                             album: track.album, duration: track.duration)
+            // 无平台键时 LRCLIB 就是该键的确定结果；有平台键时
+            // 只是兜底，短 TTL 缓存，不挡平台逐字歌词。
+            definitive = track.resolveKey?.isEmpty ?? true
         }
         // 校验：末行时间明显超出曲目时长（>8 秒）说明匹配到了别的版本
         // （如加长版/现场版），整份弃用，避免越播越错位。
@@ -144,7 +185,7 @@ enum APIService {
            let last = lines.last, last.time > duration + 8 {
             lines = []
         }
-        storeLyrics(lines, forKey: key)
+        storeLyrics(lines, forKey: key, definitive: definitive)
         return lines
     }
 
@@ -153,18 +194,26 @@ enum APIService {
         await fetchLRCLIBLyrics(title: title, artist: artist, album: nil, duration: nil)
     }
 
-    // MARK: 平台歌词（网易 / QQ 公开接口，用 resolveKey 解析 id）
+    // MARK: 平台歌词（网易 / 酷狗 / QQ 公开接口，用 resolveKey 解析 id）
 
     private struct NetEaseLyricResponse: Decodable {
         struct LRC: Decodable { var lyric: String? }
         var lrc: LRC?
+        var tlyric: LRC?
+        /// 逐字歌词（YRC）与逐字译文（ytlrc，行级 LRC 形状），
+        /// 匿名请求可能不下发 yrc，缺失时无缝回退 lrc。
+        var yrc: LRC?
+        var ytlrc: LRC?
     }
 
     private struct QQLyricResponse: Decodable {
         var lyric: String?
     }
 
-    private static func fetchPlatformLyrics(for track: Track) async -> [LyricLine]? {
+    /// 返回平台歌词及是否「确定结果」：网易逐字 / QQ 行级为确定，
+    /// 网易行级回退为兜底（只短 TTL 缓存）。
+    private static func fetchPlatformLyrics(
+        for track: Track) async -> (lines: [LyricLine], definitive: Bool)? {
         guard let resolveKey = track.resolveKey else { return nil }
         let parts = resolveKey.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return nil }
@@ -172,28 +221,19 @@ enum APIService {
         let payload = parts[1]
 
         if platform == "netease" {
-            var components = URLComponents(string: "https://music.163.com/api/song/lyric")!
-            components.queryItems = [
-                URLQueryItem(name: "id", value: payload),
-                URLQueryItem(name: "lv", value: "1"),
-                URLQueryItem(name: "kv", value: "1"),
-                URLQueryItem(name: "tv", value: "-1")
-            ]
-            guard let url = components.url else { return nil }
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 15
-            request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
-            request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-            guard let (data, _) = try? await URLSession.shared.data(for: request),
-                  let decoded = try? JSONDecoder().decode(NetEaseLyricResponse.self, from: data),
-                  let text = decoded.lrc?.lyric, !text.isEmpty else {
-                return nil
-            }
-            let lines = LyricsParser.parse(text)
-            return lines.isEmpty ? nil : lines
+            return await fetchNetEaseLyrics(songID: payload)
+        }
+
+        if platform == "kugou" {
+            return await fetchKugouLyrics(payload: payload,
+                                          duration: track.duration)
         }
 
         if platform == "qq" {
+            // QQ 逐字 QRC 的密文是非标准 3DES（密钥扩展与标准 3DES 不同），
+            // CommonCrypto 解不了，本版不做 QRC 解密，QQ 保持行级歌词；
+            // 明文解析器已就绪（WordLyricsParser 支持 QRC 形状），
+            // 将来补上解密即可直接接入。
             // resolveKey 格式 qq:<mid>|<mediaMid>，歌词接口用 mid
             let mid = payload.split(separator: "|").first.map(String.init) ?? payload
             var components = URLComponents(
@@ -223,9 +263,153 @@ enum APIService {
                 return nil
             }
             let lines = LyricsParser.parse(text)
-            return lines.isEmpty ? nil : lines
+            // QQ 本就只有行级通道，这是该平台的确定结果
+            return lines.isEmpty ? nil : (lines, true)
         }
 
+        return nil
+    }
+
+    /// 网易歌词：优先 v1 接口的逐字 YRC（ytlrc 译文按行时间对应），
+    /// 无 YRC（匿名请求可能不下发）回退同响应内的行级 lrc，
+    /// v1 整体失败再退旧接口，保证逐字通道出问题时行级歌词不受影响。
+    private static func fetchNetEaseLyrics(
+        songID: String) async -> (lines: [LyricLine], definitive: Bool)? {
+        // (接口路径, 查询参数)：先 v1 逐字，后旧版行级
+        let attempts: [(String, [URLQueryItem])] = [
+            ("https://music.163.com/api/song/lyric/v1", [
+                URLQueryItem(name: "id", value: songID),
+                URLQueryItem(name: "lv", value: "-1"),
+                URLQueryItem(name: "kv", value: "-1"),
+                URLQueryItem(name: "tv", value: "-1"),
+                URLQueryItem(name: "rv", value: "-1"),
+                URLQueryItem(name: "yv", value: "1")
+            ]),
+            ("https://music.163.com/api/song/lyric", [
+                URLQueryItem(name: "id", value: songID),
+                URLQueryItem(name: "lv", value: "1"),
+                URLQueryItem(name: "kv", value: "1"),
+                URLQueryItem(name: "tv", value: "-1")
+            ])
+        ]
+        for (base, queryItems) in attempts {
+            var components = URLComponents(string: base)!
+            components.queryItems = queryItems
+            guard let url = components.url else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 15
+            request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+            request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            guard let (data, _) = try? await URLSession.shared.data(for: request),
+                  let decoded = try? JSONDecoder().decode(
+                    NetEaseLyricResponse.self, from: data) else {
+                continue
+            }
+            // 译文：逐字译文 ytlrc 优先；ytlrc 为空或不可解析
+            // （解析后无可用行）时回退行级 tlyric，不丢译文。
+            var translations = decoded.ytlrc?.lyric.map {
+                LyricsParser.parse($0)
+            } ?? []
+            if !translations.contains(where: { !$0.text.isEmpty && $0.text != "♪" }) {
+                translations = decoded.tlyric?.lyric.map {
+                    LyricsParser.parse($0)
+                } ?? []
+            }
+
+            if let yrcText = decoded.yrc?.lyric, !yrcText.isEmpty {
+                var lines = WordLyricsParser.parse(yrcText)
+                // 逐字成功要求至少一行非间奏且带逐字时间；
+                // 只有行头没有字标签的结果按行级回退处理。
+                if WordLyricsParser.hasWordTiming(lines) {
+                    WordLyricsParser.applyTranslations(translations, to: &lines)
+                    return (lines, true)
+                }
+            }
+            if let lrcText = decoded.lrc?.lyric, !lrcText.isEmpty {
+                var lines = LyricsParser.parse(lrcText)
+                if !lines.isEmpty {
+                    WordLyricsParser.applyTranslations(translations, to: &lines)
+                    // 行级兜底：短 TTL 缓存，之后仍有机会拿到逐字
+                    return (lines, false)
+                }
+            }
+            // 本次响应无可用歌词：继续尝试下一个接口
+        }
+        return nil
+    }
+
+    /// 酷狗逐字歌词（KRC）：先按 hash 查候选拿到 id/accesskey，
+    /// 再下载 KRC 密文解密解析（解密见 KugouKRCDecoder，
+    /// 译文在 KRC 的 [language:] 段内，解析时已填入）。
+    /// resolveKey 格式 kugou:<hash>|<albumID>|<高品质hash>|<无损hash>|<albumAudioID>，
+    /// 取首段 hash 与末段 albumAudioID（旧数据可能缺末段，按空处理）。
+    private static func fetchKugouLyrics(
+        payload: String,
+        duration: Double?) async -> (lines: [LyricLine], definitive: Bool)? {
+        let fields = payload.split(separator: "|",
+                                   omittingEmptySubsequences: false).map(String.init)
+        guard let hash = fields.first, !hash.isEmpty else { return nil }
+        let albumAudioID = fields.count > 4 ? fields[4] : ""
+        let durationMs = Int(((duration ?? 0) * 1000).rounded())
+
+        var searchComponents = URLComponents(string: "https://krcs.kugou.com/search")!
+        searchComponents.queryItems = [
+            URLQueryItem(name: "ver", value: "1"),
+            URLQueryItem(name: "man", value: "no"),
+            URLQueryItem(name: "client", value: "mobi"),
+            URLQueryItem(name: "hash", value: hash),
+            URLQueryItem(name: "duration", value: String(durationMs)),
+            URLQueryItem(name: "album_audio_id", value: albumAudioID)
+        ]
+        guard let searchURL = searchComponents.url,
+              let searchJSON = await fetchJSON(searchURL),
+              let candidates = searchJSON["candidates"] as? [[String: Any]],
+              let candidate = candidates.first,
+              let candidateID = jsonString(candidate["id"]), !candidateID.isEmpty,
+              let accessKey = jsonString(candidate["accesskey"]),
+              !accessKey.isEmpty else {
+            return nil
+        }
+
+        var downloadComponents = URLComponents(
+            string: "https://lyrics.kugou.com/download")!
+        downloadComponents.queryItems = [
+            URLQueryItem(name: "ver", value: "1"),
+            URLQueryItem(name: "client", value: "pc"),
+            URLQueryItem(name: "id", value: candidateID),
+            URLQueryItem(name: "accesskey", value: accessKey),
+            URLQueryItem(name: "fmt", value: "krc"),
+            URLQueryItem(name: "charset", value: "utf8")
+        ]
+        guard let downloadURL = downloadComponents.url,
+              let downloadJSON = await fetchJSON(downloadURL),
+              let content = downloadJSON["content"] as? String,
+              !content.isEmpty,
+              let text = KugouKRCDecoder.decodeText(base64Content: content) else {
+            return nil
+        }
+        let lines = WordLyricsParser.parse(text)
+        // KRC 逐字成功要求至少一行非间奏且带逐字时间；
+        // 否则回退 LRCLIB 行级，不把无逐字的结果当逐字缓存。
+        return WordLyricsParser.hasWordTiming(lines) ? (lines, true) : nil
+    }
+
+    /// GET 并解析为 JSON 字典；失败返回 nil（歌词通道一律静默回退）。
+    private static func fetchJSON(_ url: URL) async -> [String: Any]? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let object = try? JSONSerialization.jsonObject(with: data) else {
+            return nil
+        }
+        return object as? [String: Any]
+    }
+
+    /// JSON 字段宽容取字符串：酷狗候选 id 可能是字符串也可能是数字。
+    private static func jsonString(_ value: Any?) -> String? {
+        if let string = value as? String { return string }
+        if let number = value as? NSNumber { return number.stringValue }
         return nil
     }
 
@@ -317,8 +501,9 @@ enum LyricsParser {
                 if tag.lowercased().hasPrefix("offset:") {
                     let valueText = tag.dropFirst("offset:".count)
                         .trimmingCharacters(in: .whitespaces)
-                    if let value = Double(valueText) {
-                        offsetSeconds = value / 1000.0
+                    // inf / 超大 offset 钳制到 ±1 小时，防整份歌词错位
+                    if let value = Double(valueText), value.isFinite {
+                        offsetSeconds = min(max(value, -3_600_000), 3_600_000) / 1000.0
                     }
                 } else if let t = parseTimeTag(tag) {
                     times.append(t)
@@ -361,28 +546,43 @@ enum LyricsParser {
         // 标签内空格（如 "[00: 12.34]"）先去掉
         let compact = tag.replacingOccurrences(of: " ", with: "")
         let parts = compact.split(separator: ":").map(String.init)
+        let result: Double?
         if parts.count == 2 {
             // mm:ss 或 mm:ss.xx
-            guard let minutes = Double(parts[0]),
-                  let seconds = parseSeconds(parts[1]) else { return nil }
-            return minutes * 60 + seconds
-        }
-        if parts.count == 3 {
+            if let minutes = Double(parts[0]),
+               let seconds = parseSeconds(parts[1]) {
+                result = minutes * 60 + seconds
+            } else {
+                result = nil
+            }
+        } else if parts.count == 3 {
             if parts[2].contains(".") {
                 // hh:mm:ss.xx
-                guard let hours = Double(parts[0]),
-                      let minutes = Double(parts[1]),
-                      let seconds = parseSeconds(parts[2]) else { return nil }
-                return hours * 3600 + minutes * 60 + seconds
+                if let hours = Double(parts[0]),
+                   let minutes = Double(parts[1]),
+                   let seconds = parseSeconds(parts[2]) {
+                    result = hours * 3600 + minutes * 60 + seconds
+                } else {
+                    result = nil
+                }
+            } else {
+                // mm:ss:xx 冒号厘秒（xx 按位数换算：2 位为厘秒，3 位为毫秒）
+                if let minutes = Double(parts[0]),
+                   let seconds = Double(parts[1]),
+                   let fractionValue = Double(parts[2]) {
+                    let fraction = fractionValue / pow(10.0, Double(parts[2].count))
+                    result = minutes * 60 + seconds + fraction
+                } else {
+                    result = nil
+                }
             }
-            // mm:ss:xx 冒号厘秒（xx 按位数换算：2 位为厘秒，3 位为毫秒）
-            guard let minutes = Double(parts[0]),
-                  let seconds = Double(parts[1]),
-                  let fractionValue = Double(parts[2]) else { return nil }
-            let fraction = fractionValue / pow(10.0, Double(parts[2].count))
-            return minutes * 60 + seconds + fraction
+        } else {
+            result = nil
         }
-        return nil
+        // inf / NaN / 负数 / 超过 24 小时的异常时间一律丢弃该标签
+        guard let result = result, result.isFinite,
+              result >= 0, result <= 86_400 else { return nil }
+        return result
     }
 
     /// 解析 "ss" / "ss.xx" / "ss.xxx"。

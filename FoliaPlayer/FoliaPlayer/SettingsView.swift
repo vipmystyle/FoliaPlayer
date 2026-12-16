@@ -14,8 +14,8 @@ struct SettingsView: View {
     @State private var refreshToken = 0
 
     private var appVersion: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "5"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String  ?? "6"
         return "v\(version)（\(build)）"
     }
 
@@ -404,7 +404,7 @@ struct SettingsView: View {
             NavigationLink(destination: ChangelogView()) {
                 Label("版本更新说明", systemImage: "list.bullet.rectangle")
             }
-            Text("沉浸式歌词音乐播放器。扫码登录网易云 / QQ / 酷狗 / Bilibili / TIDAL，一键授权 YouTube Music / Apple Music / SoundCloud / 咪咕等平台，获取你的个人歌单与收藏，按账号权益播放。")
+            Text("沉浸式歌词音乐播放器。扫码登录网易云 / QQ / 酷狗 / Bilibili / TIDAL，一键授权 YouTube Music / Apple Music / SoundCloud / 咪咕等平台，获取你的个人歌单与收藏，按账号权益播放。QQ 音乐推荐微信扫码；QQ 账号扫码为实验性入口，最后一步协议未核实，可能无法完成登录。")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -455,6 +455,11 @@ struct PrivacyView: View {
 struct ChangelogView: View {
     var body: some View {
         List {
+            Section("v1.5.0 — 同步与逐字歌词版") {
+                changelogRow("红心与歌单同步", "网易云 / QQ 音乐登录后，播放页与长按菜单可提交平台红心、添加到自建歌单；歌单页可新建歌单（网易云默认公开）、自建歌单可移除歌曲或删除歌单（删除前会二次确认）。结果未确认时会提示刷新确认，不要重复操作。本地收藏只存本机，与平台红心互不影响。")
+                changelogRow("逐字歌词", "酷狗、网易云在平台下发逐字数据时支持逐字高亮歌词与译文，无逐字数据时自动回退整行；QQ 歌词暂为整行。")
+                changelogRow("QQ 扫码", "QQ 平台页可选择微信扫码（推荐）或 QQ 账号扫码（实验性，未核实）；QQ 账号扫码最后一步协议尚未核实，可能无法完成，失败请改用微信扫码。")
+            }
             Section("v1.4.0 — 发现与队列版") {
                 changelogRow("每日推荐 / 私人 FM", "网易云平台页新增「发现」：每日推荐歌曲列表、私人 FM（队尾自动补歌，点下一首跳过）。需先扫码登录网易云；暂不支持「不喜欢」反馈，QQ / 酷狗推荐未核实暂不提供。")
                 changelogRow("队列编辑", "播放队列可左滑删除、拖动排序、清空（保留当前）；在歌曲列表（在线搜索、本地、收藏、平台歌单等）长按歌曲可下一首播放、添加到队列、收藏或分享。")

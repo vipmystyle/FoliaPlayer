@@ -80,6 +80,8 @@ struct TrackRow: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
     @State private var showShare = false
+    @State private var showAddToPlaylist = false
+    @State private var writeNotice: WriteNotice?
     var track: Track
     var queue: [Track]
     /// 在 queue 中的下标（同 id 重复时定位到点的那一次）
@@ -111,6 +113,7 @@ struct TrackRow: View {
                     .foregroundColor(library.isFavorite(track) ? .pink : .secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(library.isFavorite(track) ? "取消本地收藏" : "收藏到本地（只存本机）")
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -124,13 +127,30 @@ struct TrackRow: View {
             }
         }
         .contextMenu {
-            TrackMenuContent(track: track) { showShare = true }
-                .environmentObject(player)
-                .environmentObject(library)
+            TrackContextMenuContent(
+                track: track,
+                onShare: { showShare = true },
+                onTogglePlatformLike: {
+                    TrackWriteActionHandler(track: track, notice: $writeNotice)
+                        .togglePlatformLike()
+                },
+                onAddToPlaylist: { showAddToPlaylist = true }
+            )
+            .environmentObject(player)
+            .environmentObject(library)
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: trackShareItems(track))
         }
+        .sheet(isPresented: $showAddToPlaylist) {
+            AddToPlaylistSheet(track: track) { notice in
+                // 等 sheet 收起后再弹提示，避免提示被吞掉
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    writeNotice = notice
+                }
+            }
+        }
+        .writeNoticeAlert($writeNotice)
     }
 }
 

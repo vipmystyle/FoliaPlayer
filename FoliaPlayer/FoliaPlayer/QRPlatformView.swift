@@ -19,6 +19,10 @@ struct QRPlatformView: View {
     /// 网易云专属：每日推荐 / 私人 FM 入口（其他平台不显示，
     /// 推荐接口未核实前不做假入口）。
     var showNetEaseDiscover: Bool = false
+    /// QQ 音乐专属：扫码 sheet 用 QQLoginChoiceView（微信扫码 /
+    /// QQ 账号扫码二选一，默认微信）；其他平台仍用通用 QRLoginView。
+    /// QQ 账号扫码最后一步协议未核实，失败时组件内会引导改用微信。
+    var useQQLoginChoice: Bool = false
 
     @State private var loggedIn = false
     @State private var playlists: [PlatformPlaylistSummary] = []
@@ -29,6 +33,21 @@ struct QRPlatformView: View {
     @State private var searchResults: [Track] = []
     @State private var isSearching = false
     @State private var searchErrorText: String?
+    /// 歌单为空时新建歌单入口的状态（网易 / QQ 已登录时显示；
+    /// 非空时入口在 PlatformPlaylistListSection 内）。
+    @State private var showCreatePlaylist = false
+    @State private var writeNotice: WriteNotice?
+
+    /// 本页平台对应的可写平台（仅网易 / QQ），供空歌单状态新建歌单。
+    /// PlatformPlaylistListSection 的写入口由歌单摘要推导，歌单为空时
+    /// 推导不出平台，故空状态需在这里按页面平台直接给入口。
+    private var writePlatform: PlatformWriteActions.WritePlatform? {
+        switch platform {
+        case .netease: return .netease
+        case .qq: return .qq
+        default: return nil
+        }
+    }
 
     var body: some View {
         List {
@@ -68,6 +87,11 @@ struct QRPlatformView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        if useQQLoginChoice {
+                            Text("可选择微信扫码（推荐）或 QQ 账号扫码。QQ 账号扫码的最后一步协议尚未核实，可能无法完成登录，失败时请改用微信扫码。注意：微信绑定账号与 QQ 账号未绑定时，歌单和会员不互通。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                         Text("登录信息只保存在这台设备的钥匙串里，不收集任何个人信息。")
                             .font(.caption)
                             .foregroundColor(.secondary)
@@ -113,9 +137,33 @@ struct QRPlatformView: View {
                 } else {
                     Section("我的歌单与收藏") {
                         if playlists.isEmpty {
-                            Text("还没有歌单，或平台暂时没返回。下拉重试或重新登录。")
+                            Text("还没有歌单，或平台暂时没返回。可以新建一个歌单，或下拉重试、重新登录。")
                                 .foregroundColor(.secondary)
                                 .font(.subheadline)
+                            if let writePlatform = writePlatform {
+                                // sheet 挂在这一行上（与 PlatformPlaylistListSection
+                                // 的新建入口同款）；创建成功后延迟更新列表，
+                                // 等 sheet 收起再切换到非空状态，避免提示被吞。
+                                Button {
+                                    showCreatePlaylist = true
+                                } label: {
+                                    Label("新建歌单（同步到\(writePlatform.name)）",
+                                          systemImage: "plus.circle")
+                                }
+                                .sheet(isPresented: $showCreatePlaylist) {
+                                    CreatePlaylistSheet(platform: writePlatform) { created in
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                            if !playlists.contains(where: { $0.id == created.id }) {
+                                                playlists.insert(created, at: 0)
+                                            }
+                                            writeNotice = WriteNotice(
+                                                title: "歌单已创建",
+                                                message: "「\(created.title)」已在\(writePlatform.name)账号里建好。长按歌曲选「添加到歌单」即可往里面加歌。"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             PlatformPlaylistListSection(summaries: playlists, loadTracks: loadTracks)
                         }
@@ -168,17 +216,30 @@ struct QRPlatformView: View {
             }
         }
         .sheet(isPresented: $showQR) {
-            QRLoginView(
-                platform: platform,
-                scanHint: scanHint,
-                makeQR: makeQR,
-                poll: poll,
-                onSuccess: {
+            if useQQLoginChoice {
+                // QQ 音乐：微信扫码 / QQ 账号扫码二选一（默认微信）。
+                // QQ 扫码最后一步协议未核实，失败时组件内明确报错
+                // 并引导改用微信扫码，不假装登录成功。
+                QQLoginChoiceView(onSuccess: {
                     loggedIn = true
                     reload()
-                }
-            )
+                })
+            } else {
+                QRLoginView(
+                    platform: platform,
+                    scanHint: scanHint,
+                    makeQR: makeQR,
+                    poll: poll,
+                    onSuccess: {
+                        loggedIn = true
+                        reload()
+                    }
+                )
+            }
         }
+        // 空歌单状态新建歌单的结果提示挂在 List 上：创建成功后
+        // 列表切到非空、按钮行消失，提示不能挂在按钮行上。
+        .writeNoticeAlert($writeNotice)
     }
 
     private func reload() {
@@ -247,6 +308,9 @@ struct QQMusicView: View {
     var body: some View {
         QRPlatformView(
             platform: .qq,
+            // 实际扫码 sheet 由 QQLoginChoiceView 呈现（微信 / QQ 二选一，
+            // 各自带提示文案）；scanHint / makeQR / poll 保留微信扫码
+            // 作为通用参数兜底，不再直接展示。
             scanHint: "打开微信扫一扫，扫描下方二维码并确认登录，即可获取 QQ 音乐歌单与收藏。注意：微信绑定账号与 QQ 账号未绑定时，歌单和会员不互通。",
             makeQR: { try await QQMusicService.makeWechatQR() },
             poll: { try await QQMusicService.pollWechatQR() },
@@ -254,7 +318,8 @@ struct QQMusicView: View {
             loadPlaylists: { try await QQMusicService.myPlaylists() },
             loadTracks: { try await QQMusicService.playlistTracks(summaryID: $0.id) },
             search: { try await QQMusicService.search($0) },
-            logout: { QQMusicService.logout() }
+            logout: { QQMusicService.logout() },
+            useQQLoginChoice: true
         )
     }
 }

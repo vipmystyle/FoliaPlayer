@@ -246,40 +246,11 @@ struct AirPlayRoutePickerView: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-// MARK: - 歌曲长按菜单
-
-/// 歌曲行长按菜单内容：下一首播放 / 添加到队列 / 收藏 / 分享。
-/// 分享只分享歌名歌手与原平台链接，不分享会过期的播放地址。
-struct TrackMenuContent: View {
-    @EnvironmentObject var player: PlayerManager
-    @EnvironmentObject var library: LibraryStore
-    var track: Track
-    var onShare: () -> Void
-
-    var body: some View {
-        Button {
-            player.insertNext(track)
-        } label: {
-            Label("下一首播放", systemImage: "text.insert")
-        }
-        Button {
-            player.appendToQueue(track)
-        } label: {
-            Label("添加到队列", systemImage: "text.append")
-        }
-        Button {
-            library.toggleFavorite(track)
-        } label: {
-            Label(library.isFavorite(track) ? "取消收藏" : "收藏",
-                  systemImage: library.isFavorite(track) ? "heart.slash" : "heart")
-        }
-        Button {
-            onShare()
-        } label: {
-            Label("分享", systemImage: "square.and.arrow.up")
-        }
-    }
-}
+// MARK: - 歌曲分享
+//
+// 歌曲长按菜单已统一为 WriteActions.swift 的 TrackContextMenuContent
+// （含平台红心 / 添加到歌单，本地收藏与平台红心明确区分），
+// 旧 TrackMenuContent 已删除，避免两套菜单文案不一致。
 
 /// 分享内容：歌名 - 歌手（来源），有原平台链接时附链接。
 func trackShareItems(_ track: Track) -> [Any] {

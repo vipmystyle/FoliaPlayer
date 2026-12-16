@@ -5,7 +5,8 @@ import Foundation
 // 协议事实来源（未复制任何 AGPL/GPL 代码）：
 // - L-1124/QQMusicApi 登录模块文档 https://l-1124.github.io/QQMusicApi/
 // - mygo-music-qqmusic / go-music-api 的微信扫码实现说明
-// 默认微信扫码（三步、无 Cookie 链、更可靠），QQ 扫码为备选。
+// 默认微信扫码（三步、无 Cookie 链、更可靠），QQ 账号扫码为备选
+// （ptlogin 链已实现到 graph code，最后一步字段未核实，见下方说明）。
 // 注意：微信绑定账号与 QQ 账号可能是两个账号，歌单/VIP 未绑定时不互通。
 // 播放只使用平台按账号权益返回的地址，无权益档位返回空 purl 时自动降档，
 // 不绕过会员/版权/地区限制。凭据只存本机钥匙串。
@@ -23,6 +24,53 @@ enum QQMusicService {
         var loginType: Int = 1         // 1=微信 2=QQ
         var nickname: String = ""
         var guid: String = ""
+        // QQ 账号扫码登录扩存（供刷新用），微信登录时可能为空
+        var openid: String = ""
+        var accessToken: String = ""   // access_token
+        var unionid: String = ""
+        var expiredAt: Int64 = 0       // expired_at（秒级时间戳，0=未知）
+
+        init() {}
+
+        private enum CodingKeys: String, CodingKey {
+            case musicID, musicKey, refreshKey, refreshToken, encryptUin
+            case loginType, nickname, guid
+            case openid, accessToken, unionid, expiredAt
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(musicID, forKey: .musicID)
+            try container.encode(musicKey, forKey: .musicKey)
+            try container.encode(refreshKey, forKey: .refreshKey)
+            try container.encode(refreshToken, forKey: .refreshToken)
+            try container.encode(encryptUin, forKey: .encryptUin)
+            try container.encode(loginType, forKey: .loginType)
+            try container.encode(nickname, forKey: .nickname)
+            try container.encode(guid, forKey: .guid)
+            try container.encode(openid, forKey: .openid)
+            try container.encode(accessToken, forKey: .accessToken)
+            try container.encode(unionid, forKey: .unionid)
+            try container.encode(expiredAt, forKey: .expiredAt)
+        }
+
+        // 自定义解码：旧版本存下的凭据没有新字段，
+        // 合成的 Decodable 会因缺键失败导致被迫重新登录，故逐字段容缺。
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            musicID = try container.decodeIfPresent(String.self, forKey: .musicID) ?? ""
+            musicKey = try container.decodeIfPresent(String.self, forKey: .musicKey) ?? ""
+            refreshKey = try container.decodeIfPresent(String.self, forKey: .refreshKey) ?? ""
+            refreshToken = try container.decodeIfPresent(String.self, forKey: .refreshToken) ?? ""
+            encryptUin = try container.decodeIfPresent(String.self, forKey: .encryptUin) ?? ""
+            loginType = try container.decodeIfPresent(Int.self, forKey: .loginType) ?? 1
+            nickname = try container.decodeIfPresent(String.self, forKey: .nickname) ?? ""
+            guid = try container.decodeIfPresent(String.self, forKey: .guid) ?? ""
+            openid = try container.decodeIfPresent(String.self, forKey: .openid) ?? ""
+            accessToken = try container.decodeIfPresent(String.self, forKey: .accessToken) ?? ""
+            unionid = try container.decodeIfPresent(String.self, forKey: .unionid) ?? ""
+            expiredAt = try container.decodeIfPresent(Int64.self, forKey: .expiredAt) ?? 0
+        }
     }
 
     private static let credentialsKey = "qq.credentials"
@@ -111,6 +159,40 @@ enum QQMusicService {
         return JSONHelper.dict(req["data"]) ?? [:]
     }
 
+    /// 写操作专用：成功判定为 req code==0（musicu 已校验）且
+    /// data.retCode==0；retCode 非 0 或缺失（平台未确认）都如实抛错，
+    /// 绝不假装成功。只发一次，不自动重试。
+    @discardableResult
+    private static func musicuWrite(module: String, method: String,
+                                    param: JSONDict) async throws -> JSONDict {
+        let data: JSONDict
+        do {
+            data = try await musicu(module: module, method: method, param: param)
+        } catch let error as PlatformError {
+            // 网络中断 / 响应异常时请求可能已到达服务器，结果未确认；
+            // 平台明确返回的业务错误码才是明确失败。
+            let text = error.errorDescription ?? ""
+            if text.hasPrefix("网络连接失败") || text.hasPrefix("平台没有返回")
+                || text.contains("服务器返回异常") {
+                throw PlatformError.unconfirmed(
+                    "操作可能已提交，但 QQ 音乐未确认结果。请刷新歌单确认是否已生效，不要重复操作。")
+            }
+            throw error
+        }
+        guard let retCode = JSONHelper.int(JSONHelper.first(data, ["retCode", "ret_code"])) else {
+            throw PlatformError.unconfirmed(
+                "操作已提交，但 QQ 音乐未确认结果。请刷新歌单确认是否已生效，不要重复操作。")
+        }
+        guard retCode == 0 else {
+            let message = JSONHelper.string(
+                JSONHelper.first(data, ["retMsg", "msg", "message", "errMsg"])) ?? ""
+            throw PlatformError.message(message.isEmpty
+                ? "QQ 音乐操作失败（retCode \(retCode)），请稍后重试。"
+                : "QQ 音乐：\(message)")
+        }
+        return data
+    }
+
     private static func qqErrorText(code: Int) -> String {
         switch code {
         case 1000, 10006:
@@ -189,46 +271,258 @@ enum QQMusicService {
         try storeCredentials(from: data, loginType: 1)
     }
 
-    // MARK: - QQ 扫码（备选）
+    // MARK: - QQ 账号扫码（备选）
+    //
+    // 流程：ptqrshow 取二维码 PNG + qrsig → ptqrlogin 轮询 ptuiCB
+    // （66 等待 / 67 已扫 / 65 过期 / 0 成功）→ check_sig Cookie 链 →
+    // graph.qq.com authorize 换 code → musicu LoginServer/Login
+    // 存 loginType=2 凭据。
+    // 未核实点：最后一步 Login 的 param 字段名未能从公开文档
+    // （L-1124 QQMusicApi）核实，故实现到拿到 graph code 为止，
+    // 明确报错并保留微信扫码兜底，不猜字段、不假装登录成功。
+    // 凭据结构已扩存 openid/access_token/unionid/expired_at，
+    // 字段核实后只需补最后一步即可。
 
     private static var qqQrSig: String?
+    /// qrsig 代次令牌：每次取码 / 取消 / 清理都递增，
+    /// 旧请求晚回时凭代次不一致直接丢弃，不回写 qrsig。
+    private static var qqQrGeneration = 0
+    /// 本次二维码生成时刻，轮询总时限以此为准。
+    private static var qqQrStartedAt: Date?
+    private static let qqAppID = "100497308"
 
+    /// ptlogin 链只允许 qq.com 本域（精确等于或 .qq.com 子域），
+    /// 防 evilqq.com / qq.com.evil.com 之类后缀混淆。
+    private static func isQQHost(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        return host == "qq.com" || host.hasSuffix(".qq.com")
+    }
+
+    /// QQ 账号扫码的临时 Cookie（ptlogin / graph 下发）。
+    /// 失败 / 取消 / 过期 / 登录成功后都清理，不与 QQ 音乐
+    /// 登录态混存；uin 是音乐会话 Cookie，不在此列。
+    private static let ptloginCookieNames: Set<String> = [
+        "qrsig", "ptcz", "pt2gguin", "skey", "p_skey", "p_uin",
+        "pt4_token", "supertoken", "RK", "pt_clientver", "pt_serverip"
+    ]
+
+    private static func clearPtloginCookies() {
+        PlatformSession.shared(.qq).deleteCookies(
+            named: ptloginCookieNames, domainSuffix: "qq.com")
+    }
+
+    /// 结束一次 QQ 扫码尝试：作废代次、清 qrsig 与临时 Cookie。
+    private static func endQQLoginAttempt() {
+        qqQrGeneration += 1
+        qqQrSig = nil
+        qqQrStartedAt = nil
+        clearPtloginCookies()
+    }
+
+    /// 用户取消 / 切换登录方式时由扫码页调用。
+    static func cancelQQLogin() {
+        endQQLoginAttempt()
+    }
+
+    /// 旧的内容型入口不适用 QQ 扫码（平台返回的是图片），保留签名兼容。
     static func makeQQQR() async throws -> String {
-        // 先取 ptqrshow 拿到 qrsig；二维码内容用 ptlogin 的扫码确认地址。
-        // 若平台改版导致内容不可扫，UI 仍可改用微信扫码。
+        throw PlatformError.message("QQ 扫码请使用图片二维码入口，或改用微信扫码登录。")
+    }
+
+    /// 取 QQ 扫码二维码图片（PNG 数据），供 QRLoginView 的图片路径展示。
+    static func makeQQQRImage() async throws -> Data {
+        // 请求前清零：作废上一张码与旧 qrsig，旧请求晚回也不能回写
+        qqQrGeneration += 1
+        let generation = qqQrGeneration
+        qqQrSig = nil
+        qqQrStartedAt = nil
+        clearPtloginCookies()
         let random = String(Double.random(in: 0..<1))
         guard let url = JSONHelper.queryURL("https://ssl.ptlogin2.qq.com/ptqrshow", [
             ("appid", "716027609"), ("e", "2"), ("l", "M"), ("s", "3"),
             ("d", "72"), ("v", "4"), ("t", random), ("daid", "383"),
-            ("pt_3rd_aid", "100497308")
+            ("pt_3rd_aid", qqAppID)
         ]) else { throw PlatformError.message("二维码地址无效。") }
-        let (_, http) = try await PlatformSession.shared(.qq).get(
-            url, headers: ["Referer": "https://xui.ptlogin2.qq.com/", "User-Agent": desktopUA]
-        )
-        let setCookie = http.value(forHTTPHeaderField: "Set-Cookie") ?? ""
-        if let sig = JSONHelper.regexCapture("qrsig=([^;]+)", in: setCookie) {
-            qqQrSig = sig
-        } else {
-            qqQrSig = PlatformSession.shared(.qq).cookieValue("qrsig")
+        let data: Data
+        let http: HTTPURLResponse
+        do {
+            (data, http) = try await PlatformSession.shared(.qq).get(
+                url, headers: ["Referer": "https://xui.ptlogin2.qq.com/", "User-Agent": desktopUA]
+            )
+        } catch {
+            // 取码失败也清理临时 Cookie（代次未被取代时）
+            if generation == qqQrGeneration { endQQLoginAttempt() }
+            throw error
         }
-        guard qqQrSig != nil else {
+        // 期间已取消 / 重新取码：本次响应作废，不回写状态
+        guard generation == qqQrGeneration else {
+            throw PlatformError.message("二维码获取已取消，请重试或改用微信扫码登录。")
+        }
+        // 只认本次响应 Set-Cookie 里的 qrsig，不从 Cookie 存储兜底，
+        // 避免把上一次尝试的旧 qrsig 当成本次的。
+        let setCookie = http.value(forHTTPHeaderField: "Set-Cookie") ?? ""
+        let sig = JSONHelper.regexCapture("qrsig=([^;,\\s]+)", in: setCookie)
+        // 校验确为 PNG 图片（魔数 89 50 4E 47），避免把错误页当二维码展示
+        let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47]
+        guard let sig = sig, !sig.isEmpty, data.count > pngMagic.count,
+              Array(data.prefix(pngMagic.count)) == pngMagic else {
+            endQQLoginAttempt()
             throw PlatformError.message("没能获取 QQ 登录二维码，请改用微信扫码或稍后重试。")
         }
-        // QQ 扫码二维码编码的是 ptlogin 确认地址；用 qrsig 派生内容不可靠，
-        // 因此直接展示平台返回的图片地址内容不适用——这里返回登录页地址，
-        // 实际扫码请优先用微信扫码。保留此路径供协议完整性，失败时明确提示。
-        throw PlatformError.message("QQ 扫码在此设备上暂不可用，请使用微信扫码登录（歌单和收藏一样能拿到）。")
+        qqQrSig = sig
+        qqQrStartedAt = Date()
+        return data
     }
 
     static func pollQQQR() async throws -> QRLoginState {
-        // QQ 扫码路径见 makeQQQR 说明：当前版本引导使用微信扫码。
-        return .failed("请使用微信扫码登录。")
+        guard let sig = qqQrSig else { return .expired }
+        let generation = qqQrGeneration
+        // 轮询总时限 3 分钟：超时按过期处理并清理，不无限轮询
+        if let startedAt = qqQrStartedAt,
+           Date().timeIntervalSince(startedAt) > 180 {
+            endQQLoginAttempt()
+            return .expired
+        }
+        let millis = Int64(Date().timeIntervalSince1970 * 1000)
+        guard let url = JSONHelper.queryURL("https://ssl.ptlogin2.qq.com/ptqrlogin", [
+            ("u1", "https://graph.qq.com/oauth2.0/login_jump"),
+            ("ptqrtoken", String(hash33(sig, seed: 0))),
+            ("ptredirect", "0"), ("h", "1"), ("t", "1"), ("g", "1"),
+            ("from_ui", "1"), ("ptlang", "2052"),
+            ("action", "0-0-\(millis)"),
+            ("pt_uistyle", "40"),
+            ("aid", "716027609"), ("daid", "383"),
+            ("pt_3rd_aid", qqAppID)
+        ]) else { return .failed("轮询地址无效。") }
+        let data: Data
+        do {
+            (data, _) = try await PlatformSession.shared(.qq).get(
+                url, headers: ["Referer": "https://xui.ptlogin2.qq.com/", "User-Agent": desktopUA]
+            )
+        } catch {
+            // 轮询失败：清理本次尝试的临时 Cookie 后如实报错
+            if generation == qqQrGeneration { endQQLoginAttempt() }
+            return .failed(error.localizedDescription)
+        }
+        // 旧轮询晚回（已取消 / 已换新码）：不处理、不回写
+        guard generation == qqQrGeneration, qqQrSig == sig else {
+            return .waiting
+        }
+        let text = String(data: data, encoding: .utf8) ?? ""
+        guard let codeText = JSONHelper.regexCapture("ptuiCB\\('(\\d+)'", in: text),
+              let code = Int(codeText) else {
+            return .waiting // 响应不可解析时按等待处理，下一轮再看
+        }
+        switch code {
+        case 66:
+            return .waiting
+        case 67:
+            return .scanned
+        case 65:
+            endQQLoginAttempt()
+            return .expired
+        case 0:
+            // ptuiCB 第三个参数是 check_sig 地址，走完 Cookie 链再换 code；
+            // 地址主机必须是 qq.com 本域，防后缀混淆跳到第三方
+            guard let checkSig = JSONHelper.regexCapture(
+                    "ptuiCB\\('\\d+','\\d+','([^']+)'", in: text),
+                  let checkURL = URL(string: checkSig),
+                  checkURL.scheme == "https",
+                  isQQHost(checkURL.host) else {
+                endQQLoginAttempt()
+                return .failed("QQ 扫码确认后返回异常，请重试或改用微信扫码登录。")
+            }
+            return try await finishQQLogin(checkSigURL: checkURL, generation: generation)
+        default:
+            endQQLoginAttempt()
+            return .failed("QQ 扫码状态异常（\(code)），请重试或改用微信扫码登录。")
+        }
+    }
+
+    /// check_sig Cookie 链 + graph authorize 换 code。
+    /// 拿到 code 后因最后一步 Login param 字段名未核实而明确报错，
+    /// 不保存任何半成品凭据、不标记登录；微信扫码为兜底。
+    /// 无论成败，退出时都清理 ptlogin 临时 Cookie（代次未被
+    /// 新尝试取代时才清，避免误清新尝试的状态）。
+    private static func finishQQLogin(checkSigURL: URL,
+                                      generation: Int) async throws -> QRLoginState {
+        defer {
+            if generation == qqQrGeneration {
+                endQQLoginAttempt()
+            }
+        }
+        let session = PlatformSession.shared(.qq)
+        // check_sig：响应会下发 p_skey 等 Cookie，由会话自动捕获；
+        // 重定向最终 URL 同样必须落在 qq.com 本域，否则不信任
+        let (_, checkHTTP) = try await session.get(
+            checkSigURL,
+            headers: ["Referer": "https://xui.ptlogin2.qq.com/", "User-Agent": desktopUA]
+        )
+        guard generation == qqQrGeneration else {
+            return .failed("QQ 扫码已取消，请重试或改用微信扫码登录。")
+        }
+        guard isQQHost(checkHTTP.url?.host) else {
+            return .failed("QQ 扫码确认后返回异常，请重试或改用微信扫码登录。")
+        }
+        let redirect = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"
+        guard let authorizeURL = JSONHelper.queryURL("https://graph.qq.com/oauth2.0/authorize", [
+            ("response_type", "code"),
+            ("client_id", qqAppID),
+            ("redirect_uri", redirect),
+            ("state", "state"),
+            ("display", "pc")
+        ]) else {
+            return .failed("QQ 授权地址无效，请改用微信扫码登录。")
+        }
+        let (data, http) = try await session.get(
+            authorizeURL, headers: ["User-Agent": desktopUA]
+        )
+        guard generation == qqQrGeneration else {
+            return .failed("QQ 扫码已取消，请重试或改用微信扫码登录。")
+        }
+        // 重定向最终 URL 必须在 qq.com 本域；跳到站外一律不信任，
+        // 也不从站外页面正文里捞 code。
+        guard isQQHost(http.url?.host) else {
+            return .failed("QQ 扫码已确认，但授权跳转异常，请重试或改用微信扫码登录。")
+        }
+        // code 在重定向后的最终 URL 查询串里，兜底再从正文找
+        var graphCode: String?
+        if let finalURL = http.url,
+           let components = URLComponents(url: finalURL, resolvingAgainstBaseURL: false) {
+            graphCode = components.queryItems?.first(where: { $0.name == "code" })?.value
+        }
+        if graphCode == nil {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            graphCode = JSONHelper.regexCapture("[?&]code=([A-Za-z0-9_-]+)", in: text)
+        }
+        guard graphCode != nil else {
+            return .failed("QQ 扫码已确认，但没能完成授权（可能需要在 QQ 里确认授权），请重试或改用微信扫码登录。")
+        }
+        // 已拿到 graph code。最后一步 musicu LoginServer/Login 的
+        // param 字段名未核实，按约定不猜字段：明确报错，保留微信兜底。
+        // code 本身不保存、不落盘。
+        return .failed("已扫码确认，但 QQ 账号登录的最后一步协议尚未核实，暂时无法完成登录。请改用微信扫码登录（歌单和收藏一样能拿到）。")
     }
 
     // MARK: - 凭据保存 / 刷新
 
-    private static func storeCredentials(from data: JSONDict, loginType: Int) throws {
-        var cred = credentials ?? Credentials()
+    /// 保存凭据。登录时（isRefresh=false）一律新建，只保留旧 guid，
+    /// 避免上一个账号的 openid / refresh 等字段残留混到新账号；
+    /// 刷新时才与现有凭据合并，且返回的 musicID 必须与现有的一致，
+    /// 不一致说明串号，直接拒绝保存。
+    private static func storeCredentials(from data: JSONDict, loginType: Int,
+                                         isRefresh: Bool = false) throws {
+        let existing = credentials
+        var cred: Credentials
+        if isRefresh {
+            guard let existing = existing else {
+                throw PlatformError.message("QQ 音乐登录状态已失效，请重新扫码登录。")
+            }
+            cred = existing
+        } else {
+            cred = Credentials()
+            cred.guid = existing?.guid ?? ""
+        }
         cred.loginType = loginType
         if let value = JSONHelper.string(JSONHelper.first(data, ["str_musicid", "musicid", "uin"])) {
             cred.musicID = value
@@ -244,13 +538,33 @@ enum QQMusicService {
         if let value = JSONHelper.string(JSONHelper.first(data, ["nick", "nickname", "name"])) {
             cred.nickname = value
         }
+        if let value = JSONHelper.string(JSONHelper.first(data, ["openid", "open_id"])) {
+            cred.openid = value
+        }
+        if let value = JSONHelper.string(JSONHelper.first(data, ["access_token", "accessToken"])) {
+            cred.accessToken = value
+        }
+        if let value = JSONHelper.string(JSONHelper.first(data, ["unionid", "union_id"])) {
+            cred.unionid = value
+        }
+        if let value = JSONHelper.int64(JSONHelper.first(data, ["expired_at", "expiredAt"])) {
+            cred.expiredAt = value
+        }
         if cred.guid.isEmpty {
             cred.guid = (0..<32).map { _ in String("0123456789abcdef".randomElement() ?? "0") }.joined()
         }
         guard !cred.musicID.isEmpty, !cred.musicKey.isEmpty else {
             throw PlatformError.message("QQ 音乐登录返回缺少凭据，请重新扫码。")
         }
+        if isRefresh, let existing = existing, cred.musicID != existing.musicID {
+            throw PlatformError.message("QQ 音乐刷新返回的账号与当前登录不一致，已拒绝保存，请重新扫码登录。")
+        }
         credentials = cred
+        if !isRefresh {
+            // 新登录成功：清掉扫码过程的 ptlogin 临时 Cookie，
+            // 只保留下面同步的 QQ 音乐会话 Cookie
+            clearPtloginCookies()
+        }
         syncCookies(cred)
         PlatformAccount.markLoggedIn(.qq, nickname: cred.nickname.isEmpty ? nil : cred.nickname)
     }
@@ -282,7 +596,8 @@ enum QQMusicService {
                     "musicid": cred.musicID
                 ]
             )
-            try storeCredentials(from: data, loginType: cred.loginType)
+            try storeCredentials(from: data, loginType: cred.loginType,
+                                 isRefresh: true)
             return true
         } catch {
             return isLoggedIn
@@ -304,7 +619,8 @@ enum QQMusicService {
         // 我喜欢固定 dirid=201，始终放在最前面
         summaries.append(PlatformPlaylistSummary(
             id: "qq-liked", title: "我喜欢", subtitle: "QQ 音乐收藏",
-            artworkURL: nil, trackCount: nil
+            artworkURL: nil, trackCount: nil,
+            isLikedPlaylist: true, isSubscribed: false
         ))
         // 自建歌单真分页：每页 200 个，offset 递增拉全；安全上限 200 页，
         // 触顶时仍返回已拉到的部分。按摘要 id 去重防分页重叠。
@@ -330,7 +646,12 @@ enum QQMusicService {
                     title: title,
                     subtitle: "我的歌单",
                     artworkURL: JSONHelper.string(JSONHelper.first(item, ["dirpicurl", "picurl", "cover", "logo"])),
-                    trackCount: JSONHelper.int(JSONHelper.first(item, ["songnum", "song_num", "total"]))
+                    trackCount: JSONHelper.int(JSONHelper.first(item, ["songnum", "song_num", "total"])),
+                    isLikedPlaylist: dirID == 201,
+                    isSubscribed: false,
+                    // tid 缺失 / 无效时不判自建：写操作需要 tid，
+                    // 没有正向证据就不开放加歌 / 移除 / 删除入口
+                    isOwnPlaylist: dirID != 201 && (Int64(tid) ?? 0) > 0
                 ))
             }
             offset += items.count
@@ -360,7 +681,9 @@ enum QQMusicService {
                         title: JSONHelper.string(JSONHelper.first(item, ["name", "title", "dirname"])) ?? "收藏歌单",
                         subtitle: "收藏的歌单",
                         artworkURL: JSONHelper.string(JSONHelper.first(item, ["picurl", "logo", "cover", "dirpicurl"])),
-                        trackCount: JSONHelper.int(JSONHelper.first(item, ["songnum", "song_num", "total"]))
+                        trackCount: JSONHelper.int(JSONHelper.first(item, ["songnum", "song_num", "total"])),
+                        isLikedPlaylist: false,
+                        isSubscribed: true
                     ))
                 }
                 favOffset += items.count
@@ -435,6 +758,11 @@ enum QQMusicService {
         let artwork = albumMid.map {
             "https://y.gtimg.cn/music/photo_new/T002R300x300M000\($0).jpg"
         }
+        // resolveKey 新格式 qq:<mid>|<mediaMid>|<songId>，数字 song id
+        // 供红心/歌单写操作使用；接口没给数字 id 时退回旧两段格式。
+        let songID = JSONHelper.int64(JSONHelper.first(song, ["id", "songid", "songId"]))
+        let resolveKey = songID.map { "qq:\(mid)|\(mediaMid)|\($0)" }
+            ?? "qq:\(mid)|\(mediaMid)"
         return Track(
             id: "qq-\(mid)",
             title: title,
@@ -444,7 +772,104 @@ enum QQMusicService {
             duration: JSONHelper.int(song["interval"]).map { Double($0) },
             source: "qq",
             externalURL: "https://y.qq.com/n/ryqq/songDetail/\(mid)",
-            resolveKey: "qq:\(mid)|\(mediaMid)"
+            resolveKey: resolveKey
+        )
+    }
+
+    // MARK: - 写操作（红心 / 歌单增删 / 建删歌单）
+    //
+    // musicu 网关写模块：PlaylistDetailWrite 加/删歌、
+    // PlaylistBaseWrite 建/删歌单。「我喜欢」固定 dirId=201、tid=0。
+    // 每个写操作只发一次、不自动重试；失败如实抛错。
+
+    /// 红心 / 取消红心（对 dirId=201 加/删歌）。
+    static func setLiked(songID: Int64, liked: Bool) async throws {
+        if liked {
+            try await addToPlaylist(dirId: 201, tid: 0, songID: songID)
+        } else {
+            try await removeFromPlaylist(dirId: 201, tid: 0, songID: songID)
+        }
+    }
+
+    private static func songPairParam(dirId: Int64, tid: Int64, songID: Int64) -> JSONDict {
+        let pair: JSONDict = ["songId": songID, "songType": 0]
+        return ["dirId": dirId, "tid": tid, "v_songPair": [pair]]
+    }
+
+    static func addToPlaylist(dirId: Int64, tid: Int64, songID: Int64) async throws {
+        _ = try requireCredentials()
+        try await musicuWrite(
+            module: "music.musicasset.PlaylistDetailWrite", method: "AddSonglist",
+            param: songPairParam(dirId: dirId, tid: tid, songID: songID)
+        )
+    }
+
+    static func removeFromPlaylist(dirId: Int64, tid: Int64, songID: Int64) async throws {
+        _ = try requireCredentials()
+        try await musicuWrite(
+            module: "music.musicasset.PlaylistDetailWrite", method: "DelSonglist",
+            param: songPairParam(dirId: dirId, tid: tid, songID: songID)
+        )
+    }
+
+    /// 新建歌单。建前先快照现有歌单（读失败就在写之前中止，
+    /// 绝不盲建）；写后回读确认，优先按平台返回的 dirId 匹配
+    /// 且必须是快照里没有的新歌单，其次认新建出现的同名歌单。
+    /// 没有新 id / dirId 匹配就抛「已提交未确认」，不拿旧的
+    /// 同名歌单兜底，避免后续加歌加错旧歌单。
+    static func createPlaylist(name: String) async throws -> PlatformPlaylistSummary {
+        _ = try requireCredentials()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw PlatformError.message("歌单名称不能为空。")
+        }
+        let existingIDs: Set<String>
+        do {
+            existingIDs = Set(try await myPlaylists().map { $0.id })
+        } catch {
+            throw PlatformError.message(
+                "创建前没能确认现有歌单，已取消创建（还没有提交）。请刷新歌单列表后重试。")
+        }
+        let data = try await musicuWrite(
+            module: "music.musicasset.PlaylistBaseWrite", method: "AddPlaylist",
+            param: ["dirName": trimmed]
+        )
+        let returnedDirID = JSONHelper.int64(
+            JSONHelper.first(data, ["dirId", "dirid", "dir_id"]))
+        let playlists: [PlatformPlaylistSummary]
+        do {
+            playlists = try await myPlaylists()
+        } catch {
+            throw PlatformError.unconfirmed(
+                "歌单创建已提交，但回读确认失败，结果未确认。请刷新歌单列表确认是否已创建，不要重复创建。")
+        }
+        let candidates = playlists.filter {
+            $0.title == trimmed && !$0.isLikedPlaylist && !$0.isSubscribed
+                && !existingIDs.contains($0.id)
+        }
+        // 优先 dirId 精确匹配（且是新建的，旧同名歌单不在候选里）
+        if let returnedDirID = returnedDirID,
+           let matched = candidates.first(where: { $0.id.hasSuffix("-\(returnedDirID)") }) {
+            return matched
+        }
+        if let created = candidates.first {
+            return created
+        }
+        throw PlatformError.unconfirmed(
+            "歌单创建已提交，但结果未确认。请刷新歌单列表确认是否已创建，不要重复创建。")
+    }
+
+    static func deletePlaylist(dirId: Int64) async throws {
+        _ = try requireCredentials()
+        guard dirId != 201 else {
+            throw PlatformError.message("「我喜欢」歌单不能删除。")
+        }
+        guard dirId > 0 else {
+            throw PlatformError.message("歌单标识无效，无法删除。")
+        }
+        try await musicuWrite(
+            module: "music.musicasset.PlaylistBaseWrite", method: "DelPlaylist",
+            param: ["dirId": dirId]
         )
     }
 

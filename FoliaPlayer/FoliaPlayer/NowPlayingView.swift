@@ -12,6 +12,20 @@ struct NowPlayingView: View {
     /// 本地封面背景缓存：避免 background 每帧 UIImage(contentsOfFile:) 重复解码
     @State private var cachedBackgroundImage: UIImage? = nil
     @State private var cachedBackgroundKey: String? = nil
+    /// 逐字着色的时间锚点：PlayerManager 的 preciseTime 是 private，
+    /// 对外 currentTime 节流到 0.25 秒发布一次。每次发布时记下
+    /// (播放位置, 墙钟)，帧间按倍速插值外推，得到平滑的逐字进度；
+    /// 外推钳制在 currentTime + 0.35 秒内，缓冲卡顿时不跑过头。
+    @State private var anchorPlayerTime: Double = 0
+    @State private var anchorWallDate: Date? = nil
+    /// 平台红心状态：出现 / 切歌时用 PlatformWriteActions
+    /// .knownLikedState(track) 初始化（本 App 内确认过的记录）；
+    /// nil = 还不知道，显示空心，点按后以 toggleLike 返回的
+    /// 实际状态为准，不假装。用户在平台 App 里改过红心时记录
+    /// 可能过期，下一次切换会以平台返回结果校正。
+    @State private var platformLiked: Bool? = nil
+    @State private var platformLikeBusy = false
+    @State private var likeErrorText: String? = nil
 
     var body: some View {
         ZStack {
@@ -66,8 +80,30 @@ struct NowPlayingView: View {
                 }
             }
         }
-        .onAppear { refreshBackgroundCache() }
-        .onChange(of: player.currentTrack?.id) { _ in refreshBackgroundCache() }
+        .onAppear {
+            refreshBackgroundCache()
+            resetTimeAnchor()
+            syncPlatformLiked()
+        }
+        .onChange(of: player.currentTrack?.id) { _ in
+            refreshBackgroundCache()
+            resetTimeAnchor()
+            // 平台红心状态按曲目隔离，切歌时按新曲的已知记录同步
+            // （进行中的请求结果回来时按 track.id 校验，不串到新歌）
+            syncPlatformLiked()
+            likeErrorText = nil
+        }
+        .onChange(of: player.currentTime) { _ in resetTimeAnchor() }
+        .onChange(of: player.isPlaying) { _ in resetTimeAnchor() }
+        .onChange(of: player.rate) { _ in resetTimeAnchor() }
+        .alert("操作失败",
+               isPresented: Binding(
+                   get: { likeErrorText != nil },
+                   set: { if !$0 { likeErrorText = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(likeErrorText ?? "")
+        }
         .sheet(isPresented: $showQueue) {
             QueueView()
                 .environmentObject(player)
@@ -170,6 +206,22 @@ struct NowPlayingView: View {
                     .lineLimit(1)
             }
             Spacer()
+            // 平台红心（写回网易云 / QQ 音乐账号）：仅平台支持写入时显示，
+            // 与本地收藏的实心/空心爱心用圆圈款区分
+            if PlatformWriteActions.canWrite(track: track) {
+                Button {
+                    togglePlatformLike(track: track)
+                } label: {
+                    Image(systemName: platformLiked == true
+                          ? "heart.circle.fill" : "heart.circle")
+                        .font(.title3)
+                        .foregroundColor(platformLiked == true ? .red : .white)
+                        .opacity(platformLikeBusy ? 0.4 : 1)
+                }
+                .disabled(platformLikeBusy)
+                .accessibilityLabel(platformLiked == true
+                                    ? "取消平台红心" : "平台红心")
+            }
             Button {
                 library.toggleFavorite(track)
             } label: {
@@ -177,7 +229,106 @@ struct NowPlayingView: View {
                     .font(.title3)
                     .foregroundColor(library.isFavorite(track) ? .pink : .white)
             }
+            .accessibilityLabel("本地收藏")
         }
+    }
+
+    /// 平台红心初始态同步：取本 App 已知的红心记录，
+    /// 未知（nil）显示空心，不猜测平台上的实际状态。
+    private func syncPlatformLiked() {
+        if let track = player.currentTrack {
+            platformLiked = PlatformWriteActions.knownLikedState(track)
+        } else {
+            platformLiked = nil
+        }
+    }
+
+    /// 平台红心切换：结果以 toggleLike 返回的实际状态为准；
+    /// 失败弹提示且不改图标，不假装成功。
+    private func togglePlatformLike(track: Track) {
+        guard !platformLikeBusy else { return }
+        platformLikeBusy = true
+        Task {
+            do {
+                let liked = try await PlatformWriteActions.toggleLike(track: track)
+                await MainActor.run {
+                    platformLikeBusy = false
+                    if player.currentTrack?.id == track.id {
+                        platformLiked = liked
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    platformLikeBusy = false
+                    if player.currentTrack?.id == track.id {
+                        likeErrorText = "平台红心操作失败："
+                            + PlatformWriteActions.failureMessage(
+                                error, definiteText: "可以稍后再试。")
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 逐字着色
+
+    private func resetTimeAnchor() {
+        anchorPlayerTime = player.currentTime
+        anchorWallDate = Date()
+    }
+
+    /// 逐字着色用的歌词时间轴位置：锚点插值 + 歌词偏移
+    /// （与 PlayerManager 行索引的 preciseTime + lyricOffset 口径一致；
+    /// preciseTime 不可达，插值精度约一帧，锚点每 0.25 秒校正一次）。
+    private func estimatedLyricTime(now: Date) -> Double {
+        var estimate = player.currentTime
+        if player.isPlaying, let anchorWallDate = anchorWallDate {
+            estimate = anchorPlayerTime
+                + now.timeIntervalSince(anchorWallDate) * Double(player.rate)
+            // 卡顿时 currentTime 不再前进，钳制外推上限防着色跑过头；
+            // 下限钳到 currentTime，防锚点重置瞬间着色短暂倒退
+            estimate = min(estimate, player.currentTime + 0.35)
+            estimate = max(estimate, player.currentTime)
+        }
+        return estimate + player.lyricOffset
+    }
+
+    /// 当前行文本：有逐字数据且非试听时逐字着色，否则整行文本。
+    /// TimelineView 只包当前行、30fps 上限、暂停时停帧，
+    /// 不让整列歌词跟着每帧重绘。
+    @ViewBuilder
+    private func currentLineText(line: LyricLine,
+                                 unsungOpacity: Double) -> some View {
+        if line.words.isEmpty || player.isPreviewPlayback {
+            Text(line.text.isEmpty ? "♪" : line.text)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0,
+                                    paused: !player.isPlaying)) { context in
+                wordColoredText(line: line,
+                                at: estimatedLyricTime(now: context.date),
+                                unsungOpacity: unsungOpacity)
+            }
+        }
+    }
+
+    /// 已唱字全白、未唱字半透明、当前字按进度渐变。
+    private func wordColoredText(line: LyricLine, at time: Double,
+                                 unsungOpacity: Double) -> Text {
+        var result = Text("")
+        for word in line.words {
+            let opacity: Double
+            if time >= word.end {
+                opacity = 1
+            } else if time <= word.start {
+                opacity = unsungOpacity
+            } else {
+                let span = max(word.end - word.start, 0.01)
+                let progress = min(1, max(0, (time - word.start) / span))
+                opacity = unsungOpacity + (1 - unsungOpacity) * progress
+            }
+            result = result + Text(word.text).foregroundColor(.white.opacity(opacity))
+        }
+        return result
     }
 
     private var lyricsArea: some View {
@@ -256,27 +407,44 @@ struct NowPlayingView: View {
                         let currentIndex = player.currentLyricIndex
                         ForEach(Array(player.lyrics.enumerated()), id: \.offset) { index, line in
                             let isCurrent = index == currentIndex
-                            Text(line.text.isEmpty ? "♪" : line.text)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Group {
+                                    if isCurrent {
+                                        // 当前行逐字着色（无逐字数据时整行）
+                                        currentLineText(
+                                            line: line,
+                                            unsungOpacity: karaoke ? 0.4 : 0.5)
+                                    } else {
+                                        Text(line.text.isEmpty ? "♪" : line.text)
+                                    }
+                                }
                                 .font(.system(size: isCurrent ? 30 : 21,
                                               weight: isCurrent ? .bold : .regular))
                                 .foregroundColor(isCurrent ? .white : .white.opacity(0.45))
-                                .padding(.horizontal, karaoke && isCurrent ? 12 : 0)
-                                .padding(.vertical, karaoke && isCurrent ? 6 : 0)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(karaoke && isCurrent ? Color.pink.opacity(0.55) : Color.clear)
-                                )
-                                .scaleEffect(isCurrent ? 1.02 : 1.0, anchor: .leading)
-                                .animation(.easeInOut(duration: 0.25), value: currentIndex)
-                                // 固定最小行高：当前行字号变大时不撑高整列、防跳变
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .id(index)
-                                .onTapGesture {
-                                    // 试听片段与全曲时间轴不对齐，点行跳转无意义
-                                    if !player.isPreviewPlayback {
-                                        player.seek(to: max(0, line.time - player.lyricOffset))
-                                    }
+                                if isCurrent, let translation = line.translation,
+                                   !translation.isEmpty {
+                                    Text(translation)
+                                        .font(.system(size: 15))
+                                        .foregroundColor(.white.opacity(0.6))
                                 }
+                            }
+                            .padding(.horizontal, karaoke && isCurrent ? 12 : 0)
+                            .padding(.vertical, karaoke && isCurrent ? 6 : 0)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(karaoke && isCurrent ? Color.pink.opacity(0.55) : Color.clear)
+                            )
+                            .scaleEffect(isCurrent ? 1.02 : 1.0, anchor: .leading)
+                            .animation(.easeInOut(duration: 0.25), value: currentIndex)
+                            // 固定最小行高：当前行字号变大时不撑高整列、防跳变
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .id(index)
+                            .onTapGesture {
+                                // 试听片段与全曲时间轴不对齐，点行跳转无意义
+                                if !player.isPreviewPlayback {
+                                    player.seek(to: max(0, line.time - player.lyricOffset))
+                                }
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -314,14 +482,36 @@ struct NowPlayingView: View {
                 .lineLimit(2)
                 .minimumScaleFactor(0.6)
                 .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
-            Text(idx >= 0 && idx < count ? player.lyrics[idx].text : "♪")
+            VStack(spacing: 6) {
+                Group {
+                    if idx >= 0 && idx < count {
+                        // 当前行逐字着色（无逐字数据时整行）
+                        currentLineText(line: player.lyrics[idx],
+                                        unsungOpacity: 0.45)
+                    } else {
+                        Text("♪")
+                    }
+                }
                 .font(.system(size: 40, weight: .bold))
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
                 .minimumScaleFactor(0.5)
-                .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 132)
-                .animation(.easeInOut(duration: 0.25), value: idx)
+                // 本曲有译文时预留固定高度槽位，无译文行用空格占位，
+                // 避免译文忽有忽无导致上下行跳动
+                if player.lyrics.contains(where: { $0.translation?.isEmpty == false }) {
+                    Text(idx >= 0 && idx < count
+                         ? (player.lyrics[idx].translation ?? " ") : " ")
+                        .font(.title3)
+                        .foregroundColor(.white.opacity(0.65))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                        .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 132, maxHeight: 132)
+            .animation(.easeInOut(duration: 0.25), value: idx)
             Text(idx + 1 >= 0 && idx + 1 < count ? player.lyrics[idx + 1].text : " ")
                 .font(.title3)
                 .foregroundColor(.white.opacity(0.55))

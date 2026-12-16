@@ -27,6 +27,8 @@ enum PlatformPlaybackResolver {
                     return Resolved(url: result.0, notice: downgradeNotice(requested: quality, actual: result.1))
                 }
             case "qq":
+                // 兼容旧格式 qq:<mid>|<mediaMid> 与
+                // 新格式 qq:<mid>|<mediaMid>|<songId>（第三段供写操作，播放不用）
                 let ids = payload.split(separator: "|").map(String.init)
                 guard let mid = ids.first else { return nil }
                 let mediaMid = ids.count > 1 ? ids[1] : mid

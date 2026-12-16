@@ -59,11 +59,47 @@ final class PlatformSession {
         var path: String
     }
 
+    /// 持久化白名单：只保存本平台登录真正需要的 Cookie（域名 + 名称），
+    /// 其余一律不落盘。尤其 QQ 会话里 ptlogin / graph 的 QQ 账号
+    /// Cookie（qrsig、p_skey、skey 等）绝不混存进 QQ 音乐登录态。
+    private func shouldPersist(name: String, domain rawDomain: String) -> Bool {
+        var domain = rawDomain.lowercased()
+        if domain.hasPrefix(".") { domain.removeFirst() }
+        func host(_ suffix: String) -> Bool {
+            domain == suffix || domain.hasSuffix("." + suffix)
+        }
+        switch platform {
+        case .qq:
+            // 只存我们自己同步的 QQ 音乐会话 Cookie
+            return host("qq.com") && [
+                "uin", "wxuin", "qm_keyst", "qqmusic_key", "euin", "tmeLoginType"
+            ].contains(name)
+        case .netease:
+            return host("163.com") && [
+                "MUSIC_U", "__csrf", "MUSIC_A", "NMTID"
+            ].contains(name)
+        case .bilibili:
+            return host("bilibili.com") && [
+                "SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5",
+                "sid", "buvid3", "buvid4", "b_nut"
+            ].contains(name)
+        case .kugou:
+            return host("kugou.com") && ["token", "userid"].contains(name)
+        case .migu:
+            // 咪咕网页登录 Cookie 名称不固定，只按域名限定
+            return host("migu.cn") || host("miguvideo.com")
+        default:
+            // 其他平台登录态存在各自令牌 / 网页存储里，
+            // 本会话 Cookie 不持久化，避免混存无关 Cookie
+            return false
+        }
+    }
+
     func restoreCookies() {
         guard let json = KeychainStore.load(keychainKey),
               let data = json.data(using: .utf8),
               let stored = try? JSONDecoder().decode([StoredCookie].self, from: data) else { return }
-        for item in stored {
+        for item in stored where shouldPersist(name: item.name, domain: item.domain) {
             let properties: [HTTPCookiePropertyKey: Any] = [
                 .name: item.name,
                 .value: item.value,
@@ -77,13 +113,27 @@ final class PlatformSession {
     }
 
     func saveCookies() {
-        let cookies = cookieStorage.cookies ?? []
+        let cookies = (cookieStorage.cookies ?? []).filter {
+            shouldPersist(name: $0.name, domain: $0.domain)
+        }
         let stored = cookies.map {
             StoredCookie(name: $0.name, value: $0.value, domain: $0.domain, path: $0.path)
         }
         if let data = try? JSONEncoder().encode(stored),
            let json = String(data: data, encoding: .utf8) {
             KeychainStore.save(json, for: keychainKey)
+        }
+    }
+
+    /// 删除指定名称且域名在 suffix 之下的 Cookie（内存中），
+    /// 用于扫码失败 / 取消 / 过期时清理临时登录 Cookie，不动钥匙串。
+    func deleteCookies(named names: Set<String>, domainSuffix suffix: String) {
+        for cookie in cookieStorage.cookies ?? [] where names.contains(cookie.name) {
+            var domain = cookie.domain.lowercased()
+            if domain.hasPrefix(".") { domain.removeFirst() }
+            if domain == suffix || domain.hasSuffix("." + suffix) {
+                cookieStorage.deleteCookie(cookie)
+            }
         }
     }
 
@@ -166,6 +216,10 @@ enum PlatformAccount {
     }
 
     static func logout(_ platform: PlatformKind) {
+        // 平台红心本地记录随账号走：退出即清该平台记录，
+        // 避免换账号后菜单 / 切换判断沿用上一个账号的状态。
+        // 「清除全部登录数据」逐个平台走这里，一并覆盖。
+        PlatformWriteActions.clearLikedRecord(for: platform)
         KeychainStore.delete(loggedInKey(platform))
         UserDefaults.standard.removeObject(forKey: nicknameKey(platform))
         PlatformSession.shared(platform).clearCookies()
@@ -204,6 +258,8 @@ enum QRCodeGenerator {
 //
 // 用法：传入 makeQR（获取二维码内容）和 poll（轮询状态），
 // 本视图负责展示二维码、状态文案、过期自动刷新、分享二维码图片。
+// 平台直接返回二维码图片（如 QQ ptqrshow 的 PNG）时改传 makeQRImage，
+// 此时忽略 makeQR 的内容、直接展示图片数据。
 
 struct QRLoginView: View {
     var platform: PlatformKind
@@ -211,9 +267,17 @@ struct QRLoginView: View {
     var makeQR: () async throws -> String
     var poll: () async throws -> QRLoginState
     var onSuccess: () -> Void
+    var makeQRImage: (() async throws -> Data)? = nil
+    /// 实际扫码的 App 名称（底部与状态文案用）。默认用平台名；
+    /// QQ 音乐的微信扫码传「微信」、QQ 账号扫码传「手机 QQ」，
+    /// 不要把扫码 App 写成 QQ 音乐 App 混淆用户。
+    var scanAppName: String? = nil
+
+    private var scanApp: String { scanAppName ?? "\(platform.name) App" }
 
     @Environment(\.presentationMode) private var presentationMode
     @State private var qrContent: String?
+    @State private var qrImageData: Data?
     @State private var state: QRLoginState = .waiting
     @State private var isLoadingQR = true
     @State private var showShare = false
@@ -232,7 +296,7 @@ struct QRLoginView: View {
                 RoundedRectangle(cornerRadius: 16)
                     .fill(Color.white)
                     .frame(width: 280, height: 280)
-                if let content = qrContent, let image = QRCodeGenerator.image(content: content) {
+                if let image = displayImage {
                     Image(uiImage: image)
                         .interpolation(.none)
                         .resizable()
@@ -263,12 +327,12 @@ struct QRLoginView: View {
 
             statusView
 
-            Text("请用另一台设备上的\(platform.name) App 扫码。\n只有一台手机时：点下方「分享二维码」保存图片，再到\(platform.name) App 里用「扫一扫 → 相册」识别（视平台是否支持）。")
+            Text("请用另一台设备上的\(scanApp)扫码。\n只有一台手机时：点下方「分享二维码」保存图片，再到\(scanApp)里用「扫一扫 → 相册」识别（视平台是否支持）。")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
 
-            if qrContent != nil {
+            if qrContent != nil || qrImageData != nil {
                 Button {
                     showShare = true
                 } label: {
@@ -286,10 +350,25 @@ struct QRLoginView: View {
         .onAppear { restart() }
         .onDisappear { pollTask?.cancel() }
         .sheet(isPresented: $showShare) {
-            if let content = qrContent, let image = QRCodeGenerator.image(content: content, size: 512) {
+            if let image = shareImage {
                 ShareSheet(items: [image])
             }
         }
+    }
+
+    /// 当前展示的二维码图片：图片数据路径优先，其次本地生成。
+    private var displayImage: UIImage? {
+        if let data = qrImageData { return UIImage(data: data) }
+        if let content = qrContent { return QRCodeGenerator.image(content: content) }
+        return nil
+    }
+
+    private var shareImage: UIImage? {
+        if let data = qrImageData { return UIImage(data: data) }
+        if let content = qrContent {
+            return QRCodeGenerator.image(content: content, size: 512)
+        }
+        return nil
     }
 
     @ViewBuilder
@@ -299,7 +378,7 @@ struct QRLoginView: View {
             Label("等待扫码…", systemImage: "qrcode.viewfinder")
                 .foregroundColor(.secondary)
         case .scanned:
-            Label("已扫码，请在\(platform.name) App 里点确认登录", systemImage: "checkmark.circle")
+            Label("已扫码，请在\(scanApp)里点确认登录", systemImage: "checkmark.circle")
                 .foregroundColor(.orange)
         case .expired:
             Label("二维码已过期", systemImage: "clock")
@@ -323,13 +402,23 @@ struct QRLoginView: View {
         isLoadingQR = true
         state = .waiting
         qrContent = nil
+        qrImageData = nil
         pollTask = Task {
             do {
-                let content = try await makeQR()
-                if Task.isCancelled { return }
-                await MainActor.run {
-                    qrContent = content
-                    isLoadingQR = false
+                if let makeQRImage = makeQRImage {
+                    let data = try await makeQRImage()
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        qrImageData = data
+                        isLoadingQR = false
+                    }
+                } else {
+                    let content = try await makeQR()
+                    if Task.isCancelled { return }
+                    await MainActor.run {
+                        qrContent = content
+                        isLoadingQR = false
+                    }
                 }
                 // 轮询登录状态
                 while !Task.isCancelled {

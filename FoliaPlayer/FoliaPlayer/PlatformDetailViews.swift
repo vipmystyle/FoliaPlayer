@@ -653,3 +653,68 @@ struct ImportPlaylistView: View {
         statusText = "导入成功：\(playlist.title)，共 \(playlist.tracks.count) 首。已保存到「平台 → 已导入歌单」。"
     }
 }
+
+// MARK: - QQ 音乐登录方式选择（QQ 扫码 / 微信扫码）
+//
+// QQ 平台页的扫码入口接这个视图即可：默认微信扫码（更可靠），
+// 可切 QQ 账号扫码。注意微信绑定账号与 QQ 账号未绑定时歌单/会员不互通；
+// QQ 扫码最后一步协议未核实前会明确报错并引导回微信扫码（见 QQMusicService）。
+
+struct QQLoginChoiceView: View {
+    var onSuccess: () -> Void
+
+    private enum Method: String, CaseIterable {
+        case wechat = "微信扫码"
+        case qq = "QQ扫码"
+    }
+
+    @State private var method: Method = .wechat
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Picker("登录方式", selection: $method) {
+                ForEach(Method.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 24)
+            .padding(.top, 16)
+
+            // 切换方式时用 id 重建扫码视图，重新取二维码并轮询
+            Group {
+                if method == .wechat {
+                    QRLoginView(
+                        platform: .qq,
+                        scanHint: "打开微信扫一扫，扫描下方二维码并确认登录，即可获取 QQ 音乐歌单与收藏。注意：微信绑定账号与 QQ 账号未绑定时，歌单和会员不互通。",
+                        makeQR: { try await QQMusicService.makeWechatQR() },
+                        poll: { try await QQMusicService.pollWechatQR() },
+                        onSuccess: onSuccess,
+                        scanAppName: "微信"
+                    )
+                } else {
+                    QRLoginView(
+                        platform: .qq,
+                        scanHint: "实验性方式（未核实）：打开手机 QQ 扫一扫，扫描下方二维码并确认。QQ 账号扫码最后一步协议尚未核实，可能无法完成登录，失败时请改用微信扫码。",
+                        makeQR: { throw PlatformError.message("QQ 扫码使用图片二维码。") },
+                        poll: { try await QQMusicService.pollQQQR() },
+                        onSuccess: onSuccess,
+                        makeQRImage: { try await QQMusicService.makeQQQRImage() },
+                        scanAppName: "手机 QQ"
+                    )
+                }
+            }
+            .id(method)
+        }
+        // 切换方式 / 关闭页面都清理 QQ ptlogin 临时状态。
+        // 放在选择页层而不是扫码子视图的 onDisappear：
+        // 子视图消失与新子视图出现的先后不保证，
+        // 在子视图里清可能误杀刚生成的新二维码。
+        .onChange(of: method) { _ in
+            QQMusicService.cancelQQLogin()
+        }
+        .onDisappear {
+            QQMusicService.cancelQQLogin()
+        }
+    }
+}

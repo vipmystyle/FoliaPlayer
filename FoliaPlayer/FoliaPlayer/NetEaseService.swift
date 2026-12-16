@@ -75,9 +75,10 @@ enum NetEaseService {
         return [("params", second), ("encSecKey", rsaEncrypt(secretKey))]
     }
 
-    /// 调用 weapi 接口，返回解析后的 JSON。
-    @discardableResult
-    static func weapi(_ path: String, _ object: JSONDict = [:]) async throws -> JSONDict {
+    /// 调用 weapi 接口并原样返回 JSON，不对业务 code 抛错。
+    /// 写操作需要看 502（重复）/ 512（歌单已满）等原始 code 时用这个；
+    /// 网络错误、响应不可解析仍抛错。只发一次，不自动重试。
+    static func weapiRaw(_ path: String, _ object: JSONDict = [:]) async throws -> JSONDict {
         let csrf = PlatformSession.shared(.netease).cookieValue("__csrf") ?? ""
         guard let url = JSONHelper.queryURL("https://music.163.com\(path)", [("csrf_token", csrf)]) else {
             throw PlatformError.message("请求地址无效。")
@@ -90,6 +91,13 @@ enum NetEaseService {
         guard let json = JSONHelper.parse(data) else {
             throw PlatformError.message("网易云服务器返回异常（HTTP \(http.statusCode)），请稍后重试。")
         }
+        return json
+    }
+
+    /// 调用 weapi 接口，返回解析后的 JSON（code != 200 抛错）。
+    @discardableResult
+    static func weapi(_ path: String, _ object: JSONDict = [:]) async throws -> JSONDict {
+        let json = try await weapiRaw(path, object)
         let code = JSONHelper.int(json["code"]) ?? 200
         if code == 301 || code == -460 || code == 8821 {
             throw PlatformError.message("网易云登录已失效或触发风控，请重新扫码登录；若反复出现，请先在网易云 App 里正常使用一段时间再试。")
@@ -196,6 +204,7 @@ enum NetEaseService {
         // 触顶时仍返回已拉到的部分。按歌单 id 去重防分页重叠。
         var summaries: [PlatformPlaylistSummary] = []
         var seenIDs = Set<String>()
+        var specialIDs = Set<String>()
         var offset = 0
         var pages = 0
         while pages < 200 {
@@ -209,13 +218,28 @@ enum NetEaseService {
                       seenIDs.insert(id).inserted else { continue }
                 let name = JSONHelper.string(item["name"]) ?? "未命名歌单"
                 let specialType = JSONHelper.int(item["specialType"]) ?? 0
-                let isLiked = specialType == 5 || name.contains("喜欢的音乐")
+                // 「我喜欢」保护：specialType==5 是正牌；标题含
+                // 「喜欢的音乐」的也一并保护（不删 / 不移除），
+                // 宁可少开放入口，不误删收藏歌单。
+                let isLikedPlaylist = specialType == 5 || name.contains("喜欢的音乐")
+                if specialType == 5 { specialIDs.insert("netease-\(id)") }
+                // 自建正向证据：creator id 必须等于本人 uid；
+                // 拿不到 creator 或对不上，一律不判自建。
+                let creator = JSONHelper.dict(item["creator"]) ?? [:]
+                let creatorID = JSONHelper.string(
+                    JSONHelper.first(creator, ["userId", "id"]))
+                    ?? JSONHelper.string(item["userId"])
+                let subscribed = boolValue(item["subscribed"])
+                let isOwn = creatorID == uid && !subscribed && !isLikedPlaylist
                 summaries.append(PlatformPlaylistSummary(
                     id: "netease-\(id)",
-                    title: isLiked ? "我喜欢的音乐" : name,
-                    subtitle: isLiked ? "网易云收藏" : nil,
+                    title: isLikedPlaylist ? "我喜欢的音乐" : name,
+                    subtitle: isLikedPlaylist ? "网易云收藏" : nil,
                     artworkURL: JSONHelper.string(item["coverImgUrl"]),
-                    trackCount: JSONHelper.int(item["trackCount"])
+                    trackCount: JSONHelper.int(item["trackCount"]),
+                    isLikedPlaylist: isLikedPlaylist,
+                    isSubscribed: subscribed,
+                    isOwnPlaylist: isOwn
                 ))
             }
             offset += items.count
@@ -226,8 +250,13 @@ enum NetEaseService {
                total > 0, offset >= total { break }
             if (json["more"] as? Bool) == false { break }
         }
-        // 我喜欢排最前
-        summaries.sort { $0.title == "我喜欢的音乐" && $1.title != "我喜欢的音乐" }
+        // 我喜欢排最前：正牌 specialType==5 最优先，
+        // 标题命中的保护歌单其次，避免红心回退认错歌单
+        summaries.sort {
+            let rank0 = specialIDs.contains($0.id) ? 0 : ($0.isLikedPlaylist ? 1 : 2)
+            let rank1 = specialIDs.contains($1.id) ? 0 : ($1.isLikedPlaylist ? 1 : 2)
+            return rank0 < rank1
+        }
         return summaries
     }
 
@@ -286,6 +315,181 @@ enum NetEaseService {
             externalURL: "https://music.163.com/song?id=\(id)",
             resolveKey: "netease:\(id)"
         )
+    }
+
+    // MARK: - 写操作（红心 / 歌单增删 / 建删歌单）
+    //
+    // 接口事实来源：NeteaseCloudMusicApi 公开文档的接口说明
+    // （/like、/playlist/tracks、/playlist/create、/playlist/delete、/likelist），
+    // 对应 weapi 端点如下。每个写操作只发一次、不自动重试；
+    // 失败如实抛错，绝不假装成功。502 且提示含「重复」表示目标状态
+    // 已经达成，按成功处理；512（歌单歌曲已达上限等）如实报错，不绕过。
+
+    /// JSON 里的布尔值可能是 Bool 也可能是 0/1 数字，逐个兼容。
+    private static func boolValue(_ value: Any?) -> Bool {
+        if let number = value as? NSNumber { return number.boolValue }
+        if let text = value as? String { return text == "true" || text == "1" }
+        return false
+    }
+
+    private static func requireLoggedIn() throws {
+        guard isLoggedIn else {
+            throw PlatformError.notConfigured("请先扫码登录网易云音乐。")
+        }
+    }
+
+    /// 校验写操作原始响应。allowDuplicate 时 502 重复按已达成处理
+    /// （只应在「加入」方向传 true）。operation 用于 512 等
+    /// 文案按操作区分。响应没有 code 视为结果未确认，不假装失败。
+    private static func validateWrite(_ json: JSONDict, allowDuplicate: Bool,
+                                      operation: String) throws {
+        guard let code = JSONHelper.int(json["code"]) else {
+            throw PlatformError.unconfirmed(
+                "操作已提交，但网易云未确认结果。请刷新确认是否已生效，不要重复操作。")
+        }
+        if code == 200 { return }
+        let message = JSONHelper.string(JSONHelper.first(json, ["message", "msg"])) ?? ""
+        if allowDuplicate, code == 502,
+           message.contains("重复") || message.contains("已存在") {
+            return
+        }
+        if code == 301 || code == -460 || code == 8821 {
+            throw PlatformError.message("网易云登录已失效或触发风控，请重新扫码登录；若反复出现，请先在网易云 App 里正常使用一段时间再试。")
+        }
+        if code == 512 {
+            let isAdd = operation.contains("添加") || operation.contains("加入")
+            let detail = message.isEmpty
+                ? (isAdd ? "歌单歌曲数量已达上限" : "请求被平台拒绝")
+                : message
+            throw PlatformError.message(
+                "网易云：\(detail)（512），本次\(operation)未完成。")
+        }
+        throw PlatformError.message(message.isEmpty
+            ? "网易云\(operation)失败（\(code)），请稍后重试。"
+            : "网易云：\(message)")
+    }
+
+    /// 写操作网络层包装：网络中断 / 响应不可解析时请求可能已
+    /// 到达服务器，按结果未确认抛错；其余错误原样抛出。
+    private static func writeRaw(_ path: String,
+                                 _ object: JSONDict) async throws -> JSONDict {
+        do {
+            return try await weapiRaw(path, object)
+        } catch let error as PlatformError {
+            let text = error.errorDescription ?? ""
+            if text.hasPrefix("网络连接失败") || text.hasPrefix("平台没有返回")
+                || text.contains("服务器返回异常") {
+                throw PlatformError.unconfirmed(
+                    "操作可能已提交，但网易云未确认结果。请刷新确认是否已生效，不要重复操作。")
+            }
+            throw error
+        }
+    }
+
+    /// /weapi/playlist/manipulate/tracks 原始调用（op=add/del）。
+    private static func manipulateTracks(op: String, pid: Int64, trackID: Int64) async throws -> JSONDict {
+        try await writeRaw("/weapi/playlist/manipulate/tracks", [
+            "op": op,
+            "pid": pid,
+            "trackIds": "[\(trackID)]",
+            "imme": "true"
+        ])
+    }
+
+    /// 红心 / 取消红心。只发一次 /weapi/radio/like，不做回退
+    /// 二次写：首发结果不明确时再补一刀 manipulate 可能把
+    /// 已生效的状态改回去或误报失败。allowDuplicate 只在
+    /// 加入方向（liked=true）成立，取消方向重复不算成功。
+    static func setLiked(trackID: Int64, liked: Bool) async throws {
+        try requireLoggedIn()
+        let json = try await writeRaw("/weapi/radio/like", [
+            "alg": "itembased",
+            "trackId": trackID,
+            "like": liked,
+            "time": "3"
+        ])
+        try validateWrite(json, allowDuplicate: liked,
+                          operation: liked ? "加入我喜欢" : "取消红心")
+    }
+
+    static func addToPlaylist(pid: Int64, trackID: Int64) async throws {
+        try requireLoggedIn()
+        let json = try await manipulateTracks(op: "add", pid: pid, trackID: trackID)
+        // 502 重复 = 已在歌单中，按成功；512 如实报错不绕过
+        try validateWrite(json, allowDuplicate: true, operation: "添加歌曲")
+    }
+
+    static func removeFromPlaylist(pid: Int64, trackID: Int64) async throws {
+        try requireLoggedIn()
+        let json = try await manipulateTracks(op: "del", pid: pid, trackID: trackID)
+        try validateWrite(json, allowDuplicate: false, operation: "移除歌曲")
+    }
+
+    static func createPlaylist(name: String) async throws -> PlatformPlaylistSummary {
+        try requireLoggedIn()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw PlatformError.message("歌单名称不能为空。")
+        }
+        // privacy=0 即默认公开，UI 文案已明示
+        let json = try await writeRaw("/weapi/playlist/create", [
+            "name": trimmed,
+            "privacy": 0,
+            "type": "NORMAL"
+        ])
+        try validateWrite(json, allowDuplicate: false, operation: "新建歌单")
+        let playlist = JSONHelper.dict(json["playlist"]) ?? [:]
+        guard let id = JSONHelper.string(JSONHelper.first(playlist, ["id"]))
+                ?? JSONHelper.string(json["id"]) else {
+            throw PlatformError.unconfirmed(
+                "歌单创建已提交，但平台未返回歌单信息，结果未确认。请刷新歌单列表确认是否已创建，不要重复创建。")
+        }
+        return PlatformPlaylistSummary(
+            id: "netease-\(id)",
+            title: JSONHelper.string(playlist["name"]) ?? trimmed,
+            subtitle: nil,
+            artworkURL: JSONHelper.string(playlist["coverImgUrl"]),
+            trackCount: JSONHelper.int(playlist["trackCount"]) ?? 0,
+            isLikedPlaylist: false,
+            isSubscribed: false,
+            isOwnPlaylist: true
+        )
+    }
+
+    static func deletePlaylist(pid: Int64) async throws {
+        try requireLoggedIn()
+        let json = try await writeRaw("/weapi/playlist/remove", [
+            "ids": "[\(pid)]"
+        ])
+        try validateWrite(json, allowDuplicate: false, operation: "删除歌单")
+    }
+
+    /// 当前账号全部红心歌曲 id。严格校验：uid 有效、code==200、
+    /// ids 确为数组且每项可解析；任一不满足就抛错，调用方
+    /// 不切换红心，避免拿空集误判「未红心」反向操作。
+    static func likedTrackIDs() async throws -> Set<Int64> {
+        let uid = try await requireUserID()
+        guard let uidValue = Int64(uid), uidValue > 0 else {
+            throw PlatformError.message(
+                "没能确认当前账号，已取消本次红心切换。请重新扫码登录后再试。")
+        }
+        let json = try await weapiRaw("/weapi/song/like/get", [
+            "uid": uidValue
+        ])
+        guard JSONHelper.int(json["code"]) == 200,
+              let rawIDs = json["ids"] as? [Any] else {
+            throw PlatformError.message(
+                "没能确认当前红心状态，已取消本次切换。请刷新后重试。")
+        }
+        var ids = Set<Int64>()
+        for raw in rawIDs {
+            guard let value = JSONHelper.int64(raw) else {
+                throw PlatformError.message(
+                    "没能确认当前红心状态，已取消本次切换。请刷新后重试。")
+            }
+            ids.insert(value)
+        }
+        return ids
     }
 
     // MARK: - 每日推荐 / 私人 FM（需登录，复用已登录 weapi 会话）

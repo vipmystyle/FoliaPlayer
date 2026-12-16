@@ -124,6 +124,15 @@ struct PlatformPlaylistSummary: Identifiable, Equatable {
     var subtitle: String?
     var artworkURL: String?
     var trackCount: Int?
+    /// 是否为平台「我喜欢」歌单（网易云 specialType==5 / QQ dirid 201）。
+    /// 带默认值且放在最后，不破坏现有构造点（均为带标签参数）。
+    var isLikedPlaylist: Bool = false
+    /// 是否为收藏（订阅）他人的歌单，此类歌单不可写、不可删。
+    var isSubscribed: Bool = false
+    /// 是否有正向证据证明是本人自建歌单（网易 creator id == 本人 uid /
+    /// QQ 自建列表且 tid 有效）。默认 false：没有证据就不开放
+    /// 加歌 / 移除 / 删除入口，避免误操作他人歌单。
+    var isOwnPlaylist: Bool = false
 }
 
 // MARK: - 导入歌单（本地持久化）
@@ -192,6 +201,10 @@ enum PlatformError: LocalizedError {
     case notConfigured(String)
     case http(Int, String)
     case emptyResult(String)
+    /// 写操作已发出但结果未确认（网络中断 / 平台未返回确认 /
+    /// 回读不到）：可能已生效也可能没有，UI 必须提示刷新确认，
+    /// 不能断言「没有改变 / 还在」，也不能引导重复操作。
+    case unconfirmed(String)
 
     var errorDescription: String? {
         switch self {
@@ -199,6 +212,13 @@ enum PlatformError: LocalizedError {
         case .notConfigured(let text): return text
         case .http(let code, let text): return "请求失败（HTTP \(code)）：\(text)"
         case .emptyResult(let text): return text
+        case .unconfirmed(let text): return text
         }
+    }
+
+    /// 是否为「结果未确认」类错误（与明确失败区分文案）。
+    var isUnconfirmed: Bool {
+        if case .unconfirmed = self { return true }
+        return false
     }
 }

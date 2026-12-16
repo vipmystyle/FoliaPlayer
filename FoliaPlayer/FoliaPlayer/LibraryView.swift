@@ -69,9 +69,9 @@ struct FavoritesView: View {
     var body: some View {
         NavigationView {
             List {
-                Section("我的收藏") {
+                Section {
                     if library.favorites.isEmpty {
-                        Text("点歌曲旁边的爱心即可收藏")
+                        Text("点歌曲旁边的爱心即可收藏到本地")
                             .foregroundColor(.secondary)
                     } else {
                         ForEach(Array(library.favorites.enumerated()), id: \.offset) { offset, track in
@@ -80,11 +80,15 @@ struct FavoritesView: View {
                                     Button(role: .destructive) {
                                         library.toggleFavorite(track)
                                     } label: {
-                                        Label("取消收藏", systemImage: "heart.slash")
+                                        Label("取消本地收藏", systemImage: "heart.slash")
                                     }
                                 }
                         }
                     }
+                } header: {
+                    Text("本地收藏")
+                } footer: {
+                    Text("这里是本地收藏，只保存在这台设备上，不会同步到任何平台。想同步到网易云 / QQ 音乐的「我喜欢」，长按歌曲选「红心同步到平台」；两者互不影响，取消本地收藏不会动平台红心。")
                 }
                 Section {
                     if library.recent.isEmpty {
