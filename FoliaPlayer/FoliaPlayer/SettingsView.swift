@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @EnvironmentObject var player: PlayerManager
@@ -12,10 +13,12 @@ struct SettingsView: View {
     @State private var confirmClearFavorites = false
     @State private var cacheText = "计算中…"
     @State private var refreshToken = 0
+    @State private var copiedGitHub = false
+    @Environment(\.openURL) private var openURL
 
     private var appVersion: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.1"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String  ?? "7"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String  ?? "8"
         return "v\(version)（\(build)）"
     }
 
@@ -67,7 +70,7 @@ struct SettingsView: View {
     private var accountSection: some View {
         Section("平台账号") {
             ForEach([PlatformKind.netease, .qq, .kugou, .bilibili, .tidal, .youtubeMusic,
-                     .appleMusic, .soundcloud, .migu, .spotify,
+                     .appleMusic, .soundcloud, .migu, .fivesing, .spotify,
                      .navidrome, .jellyfin, .fnmusic], id: \.id) { kind in
                 HStack {
                     Label(kind.name, systemImage: kind.icon)
@@ -95,6 +98,7 @@ struct SettingsView: View {
         case .appleMusic: return AppleMusicWebService.isLoggedIn
         case .soundcloud: return SoundCloudService.isLoggedIn
         case .migu: return MiguService.isLoggedIn
+        case .fivesing: return FiveSingService.isLoggedIn
         case .tidal: return TidalService.isLoggedIn
         case .fnmusic: return FnMusicService.isLoggedIn
         case .navidrome: return SubsonicService.isConfigured
@@ -135,6 +139,7 @@ struct SettingsView: View {
         case .appleMusic: AppleMusicWebService.logout()
         case .soundcloud: SoundCloudService.logout()
         case .migu: MiguService.logout()
+        case .fivesing: FiveSingService.logout()
         case .tidal: TidalService.logout()
         case .fnmusic:
             Task {
@@ -404,6 +409,33 @@ struct SettingsView: View {
             NavigationLink(destination: ChangelogView()) {
                 Label("版本更新说明", systemImage: "list.bullet.rectangle")
             }
+            VStack(alignment: .leading, spacing: 6) {
+                Label("GitHub 仓库", systemImage: "chevron.left.forwardslash.chevron.right")
+                Text("https://github.com/vipmystyle/FoliaPlayer")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .textSelection(.enabled)
+                HStack(spacing: 12) {
+                    Button {
+                        if let url = URL(string: "https://github.com/vipmystyle/FoliaPlayer") {
+                            openURL(url)
+                        }
+                    } label: {
+                        Label("打开仓库", systemImage: "arrow.up.forward.app")
+                    }
+                    .buttonStyle(.bordered)
+                    Button {
+                        UIPasteboard.general.string = "https://github.com/vipmystyle/FoliaPlayer"
+                        copiedGitHub = true
+                    } label: {
+                        Label(copiedGitHub ? "已复制" : "复制链接",
+                              systemImage: copiedGitHub ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.caption)
+            }
+            .padding(.vertical, 2)
             Text("安装方式：未签名 IPA 可用 TrollStore 安装（永久签名、免 7 天刷新；TrollStore 仅支持部分 iOS 版本，如 15.0–16.6.1 及 17.0 等，以 TrollStore 官方说明为准），也可用 AltStore / Sideloadly 以免费 Apple ID 签名侧载（7 天需刷新）。")
                 .font(.caption)
                 .foregroundColor(.secondary)
@@ -439,7 +471,15 @@ struct PrivacyView: View {
             Section("登录信息怎么保存") {
                 Text("扫码登录后，平台返回的登录信息（Cookie / 令牌）只保存在这台设备的钥匙串（Keychain）里，App 直接与各平台官方服务器通信。在「设置 → 清除全部登录数据」可一键全部删除。")
                     .font(.subheadline)
+                Text("5sing 与酷狗音乐的登录信息相互独立保存：退出 5sing 只清除 5sing 的登录信息，不影响酷狗音乐的登录，反之亦然。带登录信息的 5sing 请求只走 https 加密连接。")
+                    .font(.subheadline)
                 Text("歌单、收藏、设置等数据只保存在本机。网络请求只发往你主动选择的平台，以及 Apple / Audius / LRCLIB（歌词）等播放所需服务。")
+                    .font(.subheadline)
+            }
+            Section("聚合搜索会连哪些音源") {
+                Text("「在线」页聚合搜索默认同时向这些音源发送你的搜索词：Openverse 免费音乐、Internet Archive 厂牌专辑、ccMixter 免费音乐、Wikimedia Commons 免费音乐、5sing 原创音乐、Apple 试听、Audius 全曲，以及你自己添加并开启的自定义音源。搜索词只发给已开启的音源，不经第三方中转。")
+                    .font(.subheadline)
+                Text("开关位置：「在线」页右上角「音源开关」可逐个关闭/开启每个音源并会记住设置；自定义音源在「平台 → 自定义音源」里管理，导入的配置默认关闭聚合搜索，确认域名后再手动开启。")
                     .font(.subheadline)
             }
             Section("说明") {
@@ -458,6 +498,13 @@ struct PrivacyView: View {
 struct ChangelogView: View {
     var body: some View {
         List {
+            Section("v1.6.0 — 免费音源与聚合搜索版") {
+                changelogRow("4 个内置免费音源", "平台页新增「内置免费音源」：Openverse（Jamendo CC 曲库）、Internet Archive 独立厂牌专辑、ccMixter、Wikimedia Commons，全部免登录免费全曲，逐曲标注署名与授权，长按可看详情并跳源站。")
+                changelogRow("5sing 音源", "5sing 原创音乐做成音源：不登录也能看推荐、搜歌曲/歌单并免费播放；登录（官方页扫码/短信/账号密码/酷狗）后可看收藏歌单、关注与音乐盒。")
+                changelogRow("聚合搜索", "「在线」页默认同时从全部已添加音源搜索（4 个内置免费音源 + 5sing + 自定义音源 + Apple/Audius），结果按音源分组；点「音源开关」可单独开关并记住。")
+                changelogRow("自定义音源", "平台页可添加自己的搜索接口（声明式配置，不执行脚本）：填 URL 模板与字段映射即可搜索播放，支持导入/导出配置文本分享。")
+                changelogRow("新图标与仓库链接", "App 图标已更换（桌面与 App 内同步）；设置页「关于」新增 GitHub 仓库链接，可打开可复制。")
+            }
             Section("v1.5.1 — 播放页修复版") {
                 changelogRow("播放页横竖屏修复", "修复播放页内容超出屏幕、返回按钮被挤出界面外的问题：竖屏单栏、横屏双栏自适应，封面与歌词按屏幕尺寸缩放；左上角常驻关闭按钮，也可下拉顶栏关闭。")
                 changelogRow("TrollStore 安装", "未签名 IPA 可用 TrollStore 安装（永久签名、免 7 天刷新；仅支持部分 iOS 版本，以官方为准），AltStore / Sideloadly 方式不变。")

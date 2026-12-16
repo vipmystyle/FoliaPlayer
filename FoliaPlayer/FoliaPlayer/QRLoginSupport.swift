@@ -88,6 +88,12 @@ final class PlatformSession {
         case .migu:
             // 咪咕网页登录 Cookie 名称不固定，只按域名限定
             return host("migu.cn") || host("miguvideo.com")
+        case .fivesing:
+            // 5sing 只保留 sign 及会话必需 Cookie（名称白名单），
+            // 其余 kugou.com 域 Cookie 不落盘；与酷狗平台会话相互
+            // 独立（不同缓存键），退出互不影响、不混存
+            return host("kugou.com")
+                && FiveSingService.isAllowedCookie(name: name)
         default:
             // 其他平台登录态存在各自令牌 / 网页存储里，
             // 本会话 Cookie 不持久化，避免混存无关 Cookie
@@ -165,6 +171,11 @@ final class PlatformSession {
                 throw PlatformError.message("平台没有返回有效响应，请重试。")
             }
             return (data, http)
+        } catch is CancellationError {
+            // 取消如实上抛，不伪装成网络失败（聚合搜索靠此区分）
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as PlatformError {
             throw error
         } catch {
@@ -211,6 +222,9 @@ enum PlatformAccount {
         KeychainStore.save("1", for: loggedInKey(platform))
         if let nickname = nickname, !nickname.isEmpty {
             UserDefaults.standard.set(nickname, forKey: nicknameKey(platform))
+        } else {
+            // 本次没拿到昵称就留空，清掉上一个账号的旧昵称不冒充
+            UserDefaults.standard.removeObject(forKey: nicknameKey(platform))
         }
         PlatformSession.shared(platform).saveCookies()
     }

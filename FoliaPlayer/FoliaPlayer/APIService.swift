@@ -2,6 +2,30 @@ import Foundation
 
 enum APIService {
 
+    /// 搜索请求统一错误处理：取消如实上抛，网络/HTTP 错误转中文，
+    /// 不把英文系统错误直接抛给 UI。
+    private static func fetchSearchData(_ url: URL,
+                                        serviceName: String) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                throw PlatformError.http(
+                    http.statusCode, "\(serviceName)暂时不可用，请稍后再试。")
+            }
+            return data
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch let error as PlatformError {
+            throw error
+        } catch {
+            throw PlatformError.message("网络连接失败，请检查网络后重试。")
+        }
+    }
+
     // MARK: - Apple / iTunes Search (30s previews)
 
     private struct ITunesResponse: Decodable {
@@ -26,8 +50,14 @@ enum APIService {
             URLQueryItem(name: "limit", value: "40"),
             URLQueryItem(name: "country", value: "TW")
         ]
-        let (data, _) = try await URLSession.shared.data(from: components.url!)
-        let decoded = try JSONDecoder().decode(ITunesResponse.self, from: data)
+        let data = try await fetchSearchData(
+            components.url!, serviceName: "Apple 试听")
+        let decoded: ITunesResponse
+        do {
+            decoded = try JSONDecoder().decode(ITunesResponse.self, from: data)
+        } catch {
+            throw PlatformError.message("Apple 试听返回的数据无法解析，请稍后再试。")
+        }
         return decoded.results.compactMap { item in
             guard let preview = item.previewUrl, let title = item.trackName else { return nil }
             let artwork = item.artworkUrl100?.replacingOccurrences(of: "100x100", with: "600x600")
@@ -79,8 +109,14 @@ enum APIService {
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "app_name", value: "FoliaPlayer")
         ]
-        let (data, _) = try await URLSession.shared.data(from: components.url!)
-        let decoded = try JSONDecoder().decode(AudiusResponse.self, from: data)
+        let data = try await fetchSearchData(
+            components.url!, serviceName: "Audius")
+        let decoded: AudiusResponse
+        do {
+            decoded = try JSONDecoder().decode(AudiusResponse.self, from: data)
+        } catch {
+            throw PlatformError.message("Audius 返回的数据无法解析，请稍后再试。")
+        }
         return decoded.data.map { item in
             Track(
                 id: "audius-\(item.id)",
@@ -219,6 +255,17 @@ enum APIService {
         guard parts.count == 2 else { return nil }
         let platform = parts[0]
         let payload = parts[1]
+
+        if platform == "fivesing" {
+            // 5sing 纯文本歌词静态展示（无时间轴，均匀排布）
+            let ids = payload.split(separator: "|").map(String.init)
+            guard let songID = ids.first else { return nil }
+            let lines = await FiveSingService.lyrics(
+                songID: songID,
+                songType: ids.count > 1 ? ids[1] : "yc",
+                duration: track.duration)
+            return lines.isEmpty ? nil : (lines, true)
+        }
 
         if platform == "netease" {
             return await fetchNetEaseLyrics(songID: payload)

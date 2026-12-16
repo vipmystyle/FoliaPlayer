@@ -8,6 +8,8 @@ enum PlatformKind: String, CaseIterable, Identifiable {
     case youtubeMusic, spotify, appleMusic, deezer, soundcloud, tidal
     case navidrome, jellyfin, fnmusic, audius, local
     case bodian
+    case fivesing
+    case openverse, archive, ccmixter, wikimedia
 
     var id: String { rawValue }
 
@@ -31,6 +33,11 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         case .local: return "本地音乐"
         case .bodian: return "波点音乐"
         case .fnmusic: return "飞牛音乐"
+        case .fivesing: return "5sing 原创音乐"
+        case .openverse: return "Openverse 免费音乐"
+        case .archive: return "Internet Archive 厂牌专辑"
+        case .ccmixter: return "ccMixter 免费音乐"
+        case .wikimedia: return "Wikimedia Commons 免费音乐"
         }
     }
 
@@ -54,6 +61,11 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         case .local: return "folder"
         case .bodian: return "dot.radiowaves.up.forward"
         case .fnmusic: return "externaldrive"
+        case .fivesing: return "mic.circle"
+        case .openverse: return "globe"
+        case .archive: return "archivebox"
+        case .ccmixter: return "arrow.triangle.2.circlepath.circle"
+        case .wikimedia: return "building.columns"
         }
     }
 
@@ -96,6 +108,16 @@ enum PlatformKind: String, CaseIterable, Identifiable {
             return "已接入：在线页免费全曲搜索播放"
         case .local:
             return "已接入：本地页导入音频与 .lrc 歌词"
+        case .fivesing:
+            return "无需登录即可搜索播放原创/翻唱；登录后看收藏歌单与关注"
+        case .openverse:
+            return "免费全曲：Jamendo 曲库 CC 授权音乐，逐曲标注署名与授权"
+        case .archive:
+            return "免费全曲：独立厂牌（Netlabels）专辑，逐曲标注授权"
+        case .ccmixter:
+            return "免费全曲：CC 授权混音社区，逐曲标注署名与授权"
+        case .wikimedia:
+            return "免费全曲：维基共享资源 CC/公有领域音频，逐曲标注署名与授权"
         }
     }
 

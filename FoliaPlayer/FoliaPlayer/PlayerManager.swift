@@ -560,18 +560,27 @@ final class PlayerManager: NSObject, ObservableObject {
         isPlaying = false
         player?.pause()
         resolveTask = Task { [weak self] in
-            let resolved = await PlatformPlaybackResolver.resolve(track)
+            let outcome = await PlatformPlaybackResolver.resolveOutcome(track)
             if Task.isCancelled { return }
             await MainActor.run {
                 guard let self = self, self.currentTrack?.id == track.id else { return }
                 self.matchingTrackID = nil
-                if let resolved = resolved {
+                switch outcome {
+                case .resolved(let resolved):
                     if let notice = resolved.notice {
                         self.showNotice(notice)
                     }
                     self.beginPlayback(track: track, url: resolved.url, headers: resolved.headers)
-                } else {
-                    self.showNotice("「\(track.title)」在原平台无播放权益，正在跨平台匹配…")
+                case .failed(let reason):
+                    // 网络/平台错误如实报，不说成无权益
+                    self.showNotice("「\(track.title)」播放地址获取失败：\(reason) 正在跨平台匹配…")
+                    self.matchAndPlay(track)
+                case .noEntitlement:
+                    if track.source == "fivesing" {
+                        self.showNotice("5sing 未返回「\(track.title)」的可播放地址（可能需登录或已下架），正在跨平台匹配；也可长按歌曲在 5sing 官方页打开。")
+                    } else {
+                        self.showNotice("「\(track.title)」在原平台无播放权益，正在跨平台匹配…")
+                    }
                     self.matchAndPlay(track)
                 }
             }

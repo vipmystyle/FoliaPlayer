@@ -3,12 +3,15 @@ import SwiftUI
 struct PlatformsView: View {
     @Binding var selectedTab: Int
     @EnvironmentObject var importedStore: ImportedPlaylistStore
+    @ObservedObject private var customStore = CustomSourceStore.shared
 
 
     var body: some View {
         NavigationView {
             List {
                 headerSection
+                freeSourceSection
+                customSourceSection
                 qrLoginSection
                 authSection
                 serverSection
@@ -35,6 +38,61 @@ struct PlatformsView: View {
                         }
                     }
                     .padding(.vertical, 4)
+                }
+    }
+
+    private var freeSourceSection: some View {
+                Section("内置免费音源（免登录全曲）") {
+                    NavigationLink(destination: OpenverseView()) {
+                        platformRow(.openverse, status: "免费全曲")
+                    }
+                    NavigationLink(destination: ArchiveView()) {
+                        platformRow(.archive, status: "免费全曲")
+                    }
+                    NavigationLink(destination: CCMixterView()) {
+                        platformRow(.ccmixter, status: "免费全曲")
+                    }
+                    NavigationLink(destination: WikimediaView()) {
+                        platformRow(.wikimedia, status: "免费全曲")
+                    }
+                    Text("4 个内置免费音源均为创作者以 CC 等自由授权发布的作品，逐曲标注署名与授权，长按歌曲可看详情并跳源站。「在线」页聚合搜索默认同时搜这些音源、5sing 与你的自定义音源。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+    }
+
+    private var customSourceSection: some View {
+                Section("自定义音源") {
+                    ForEach(customStore.sources) { config in
+                        NavigationLink(destination: CustomSourceSearchView(config: config)) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                                    .frame(width: 28)
+                                    .foregroundColor(.pink)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(config.name)
+                                        .foregroundColor(.primary)
+                                        .lineLimit(1)
+                                    Text("自定义音源 · 搜索播放")
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Text(config.enabled ? "聚合搜索中" : "已关闭聚合")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    NavigationLink(destination: CustomSourceManageView()) {
+                        Label(customStore.sources.isEmpty
+                              ? "添加自定义音源" : "管理自定义音源（增删改 / 导入导出）",
+                              systemImage: "plus.circle")
+                    }
+                    Text("把你自己的搜索接口按说明填进来即可（声明式配置，不执行脚本）；自己添加的音源会参与「在线」页聚合搜索，可单独开关；导入别人的配置默认关闭，确认域名后再开启。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
     }
 
@@ -71,6 +129,9 @@ struct PlatformsView: View {
                     }
                     NavigationLink(destination: MiguView()) {
                         platformRow(.migu, status: PlatformAccount.statusText(.migu))
+                    }
+                    NavigationLink(destination: FiveSingView()) {
+                        platformRow(.fivesing, status: FiveSingService.isLoggedIn ? PlatformAccount.statusText(.fivesing) : "免费可听")
                     }
                     NavigationLink(destination: SpotifyView()) {
                         platformRow(.spotify, status: SpotifyService.isLoggedIn ? "已登录" : "未登录")
@@ -237,6 +298,7 @@ struct PlatformTrackRow: View {
     @Environment(\.openURL) private var openURL
     @State private var showShare = false
     @State private var showAddToPlaylist = false
+    @State private var showAttribution = false
     @State private var writeNotice: WriteNotice?
     var track: Track
     var queue: [Track]
@@ -260,6 +322,13 @@ struct PlatformTrackRow: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+                    if let attribution = track.attribution {
+                        // 免费音源逐曲署名/授权标注
+                        Text(attribution)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
             Spacer()
@@ -312,6 +381,16 @@ struct PlatformTrackRow: View {
             )
             .environmentObject(player)
             .environmentObject(library)
+            if track.attribution != nil || track.externalURL != nil {
+                Button {
+                    showAttribution = true
+                } label: {
+                    Label("署名与授权", systemImage: "info.circle")
+                }
+            }
+        }
+        .sheet(isPresented: $showAttribution) {
+            AttributionSheet(track: track)
         }
         .sheet(isPresented: $showShare) {
             ShareSheet(items: trackShareItems(track))

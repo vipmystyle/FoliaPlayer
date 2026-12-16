@@ -59,6 +59,20 @@
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
+		<!-- 5sing 搜索/播放接口只有 http 变体可用（https 优先尝试，
+		     失败才回退 http），故仅对 5sing.kugou.com 及其子域
+		     （search.5sing.kugou.com / mobileapi.5sing.kugou.com）
+		     开 ATS 例外；其余域名仍强制 https。 -->
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>5sing.kugou.com</key>
+			<dict>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接你自己的音乐服务器（飞牛 NAS / Navidrome / Jellyfin）读取你的音乐库</string>

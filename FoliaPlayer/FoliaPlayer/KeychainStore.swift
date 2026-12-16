@@ -60,6 +60,9 @@ enum CredentialKeys {
     static let kugouToken = "kugou.token"
     static let kugouUserID = "kugou.userID"
     static let bilibiliMid = "bilibili.mid"
+    static let fiveSingSign = "5sing.sign"
+    static let fiveSingUserID = "5sing.userID"
+    static let fiveSingSlug = "5sing.slug"
 
     /// 某平台全部钥匙串键名（退出登录 / 清除全部数据时使用）。
     static func allKeys(for platform: PlatformKind) -> [String] {
@@ -76,6 +79,7 @@ enum CredentialKeys {
         case .appleMusic: return ["applemusic.mediaUserToken", "applemusic.developerToken", "applemusic.cookies"]
         case .migu: return ["migu.pacmtoken", "migu.cookies"]
         case .fnmusic: return ["fnmusic.baseURL", "fnmusic.token", "fnmusic.username", "fnmusic.nickname"]
+        case .fivesing: return [fiveSingSign, fiveSingUserID, fiveSingSlug]
         case .navidrome: return [subsonicPassword]
         case .jellyfin: return [jellyfinPassword, jellyfinToken]
         default: return []
