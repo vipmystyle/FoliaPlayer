@@ -413,7 +413,7 @@ struct NowPlayingView: View {
                     Button("退出 FM") {
                         player.stopFM()
                     }
-                    .font(.caption).bold()
+                    .font(.caption.bold())
                 }
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.9))

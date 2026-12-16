@@ -243,7 +243,7 @@ struct QRLoginView: View {
                             .cornerRadius(16)
                         VStack(spacing: 8) {
                             Text("二维码已过期")
-                                .foregroundColor(.white).bold()
+                                .bold().foregroundColor(.white)
                             Button("点击刷新") { restart() }
                                 .buttonStyle(.borderedProminent)
                         }
