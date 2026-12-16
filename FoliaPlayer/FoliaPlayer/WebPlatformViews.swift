@@ -278,8 +278,9 @@ struct AccountPlatformView: View {
                                 Text("搜索中…").foregroundColor(.secondary)
                             }
                         }
-                        ForEach(searchResults) { track in
-                            PlatformTrackRow(track: track, queue: searchResults)
+                        ForEach(Array(searchResults.enumerated()), id: \.offset) { offset, track in
+                            PlatformTrackRow(track: track, queue: searchResults,
+                                             queueIndex: offset)
                         }
                     }
                 }
@@ -347,6 +348,7 @@ struct AccountPlatformView: View {
         guard let search = search else { return }
         let query = searchText.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return }
+        LibraryStore.shared.addSearchHistory(query)
         isSearching = true
         Task {
             do {

@@ -181,6 +181,7 @@ struct PlatformsView: View {
 // MARK: - 导入歌单详情
 
 struct ImportedPlaylistDetailView: View {
+    @EnvironmentObject var player: PlayerManager
     var playlist: ImportedPlaylist
 
     var body: some View {
@@ -198,10 +199,27 @@ struct ImportedPlaylistDetailView: View {
                     }
                 }
                 .padding(.vertical, 4)
+                HStack(spacing: 12) {
+                    Button {
+                        player.playAll(playlist.tracks, shuffled: false)
+                    } label: {
+                        Label("播放全部", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button {
+                        player.playAll(playlist.tracks, shuffled: true)
+                    } label: {
+                        Label("随机播放", systemImage: "shuffle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .disabled(playlist.tracks.isEmpty)
             }
             Section("曲目") {
-                ForEach(playlist.tracks) { track in
-                    PlatformTrackRow(track: track, queue: playlist.tracks)
+                ForEach(Array(playlist.tracks.enumerated()), id: \.offset) { offset, track in
+                    PlatformTrackRow(track: track, queue: playlist.tracks, queueIndex: offset)
                 }
             }
         }
@@ -217,8 +235,11 @@ struct PlatformTrackRow: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
     @Environment(\.openURL) private var openURL
+    @State private var showShare = false
     var track: Track
     var queue: [Track]
+    /// 在 queue 中的下标（同 id 重复时定位到点的那一次）
+    var queueIndex: Int? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -267,8 +288,22 @@ struct PlatformTrackRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            player.play(track: track, in: queue)
-            library.addRecent(track)
+            // 最近播放由 PlayerManager 真正开始播放时统一记录
+            if let queueIndex = queueIndex,
+               queue.indices.contains(queueIndex),
+               queue[queueIndex].id == track.id {
+                player.play(queue, startingAt: queueIndex)
+            } else {
+                player.play(track: track, in: queue)
+            }
+        }
+        .contextMenu {
+            TrackMenuContent(track: track) { showShare = true }
+                .environmentObject(player)
+                .environmentObject(library)
+        }
+        .sheet(isPresented: $showShare) {
+            ShareSheet(items: trackShareItems(track))
         }
     }
 }
@@ -277,21 +312,38 @@ struct PlatformTrackRow: View {
 
 struct AsyncTrackListView: View {
     var title: String
+    var headerText: String? = nil
     var load: () async throws -> [Track]
 
+    @EnvironmentObject var player: PlayerManager
     @State private var tracks: [Track] = []
     @State private var isLoading = true
+    @State private var hasLoaded = false
     @State private var errorText: String?
+    @State private var filterText = ""
+    /// 刷新代次：旧请求晚返回时不覆盖新结果
+    @State private var refreshGeneration = 0
+
+    /// 歌单内搜索过滤后的曲目（歌名 / 歌手 / 专辑）。
+    private var displayedTracks: [Track] {
+        let keyword = filterText.trimmingCharacters(in: .whitespaces)
+        guard !keyword.isEmpty else { return tracks }
+        return tracks.filter { track in
+            track.title.localizedCaseInsensitiveContains(keyword)
+                || track.artist.localizedCaseInsensitiveContains(keyword)
+                || (track.album?.localizedCaseInsensitiveContains(keyword) ?? false)
+        }
+    }
 
     var body: some View {
         Group {
-            if isLoading {
+            if isLoading && !hasLoaded {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("加载中…").foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let errorText = errorText {
+            } else if let errorText = errorText, tracks.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 36))
@@ -304,25 +356,79 @@ struct AsyncTrackListView: View {
                 }
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if tracks.isEmpty {
-                Text("这里还没有歌曲。")
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List {
-                    ForEach(Array(tracks.enumerated()), id: \.offset) { _, track in
-                        PlatformTrackRow(track: track, queue: tracks)
-                    }
-                }
-                .listStyle(.plain)
+                trackList
             }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            if tracks.isEmpty && errorText == nil {
+            if !hasLoaded && errorText == nil {
                 reload()
             }
+        }
+    }
+
+    private var trackList: some View {
+        List {
+            Section {
+                if let headerText = headerText {
+                    Text(headerText)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                HStack(spacing: 12) {
+                    Button {
+                        player.playAll(displayedTracks, shuffled: false)
+                    } label: {
+                        Label("播放全部", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button {
+                        player.playAll(displayedTracks, shuffled: true)
+                    } label: {
+                        Label("随机播放", systemImage: "shuffle")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .disabled(displayedTracks.isEmpty)
+                Text(filterText.trimmingCharacters(in: .whitespaces).isEmpty
+                     ? "共 \(tracks.count) 首，下拉可刷新"
+                     : "筛选到 \(displayedTracks.count) 首（播放按钮只播筛选结果）")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                if let errorText = errorText {
+                    Text("刷新失败：\(errorText)")
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+            if tracks.isEmpty {
+                Section {
+                    Text("这里还没有歌曲，下拉可刷新。")
+                        .foregroundColor(.secondary)
+                }
+            } else if displayedTracks.isEmpty {
+                Section {
+                    Text("歌单里没有匹配「\(filterText)」的歌曲。")
+                        .foregroundColor(.secondary)
+                }
+            } else {
+                Section {
+                    ForEach(Array(displayedTracks.enumerated()),
+                            id: \.offset) { offset, track in
+                        PlatformTrackRow(track: track, queue: displayedTracks,
+                                         queueIndex: offset)
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .searchable(text: $filterText, prompt: "在歌单内搜索")
+        .refreshable {
+            await refresh()
         }
     }
 
@@ -330,18 +436,28 @@ struct AsyncTrackListView: View {
         isLoading = true
         errorText = nil
         Task {
-            do {
-                let loaded = try await load()
-                await MainActor.run {
-                    tracks = loaded
-                    isLoading = false
-                }
-            } catch {
-                await MainActor.run {
-                    isLoading = false
-                    errorText = error.localizedDescription
-                }
-            }
+            await refresh()
+        }
+    }
+
+    @MainActor
+    private func refresh() async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        do {
+            let loaded = try await load()
+            // 期间已有更新的刷新发出：旧结果丢弃，不覆盖新列表
+            guard generation == refreshGeneration else { return }
+            tracks = loaded
+            isLoading = false
+            hasLoaded = true
+            errorText = nil
+        } catch {
+            guard generation == refreshGeneration else { return }
+            isLoading = false
+            hasLoaded = true
+            // 已有旧数据时保留列表，只在头部提示刷新失败
+            errorText = error.localizedDescription
         }
     }
 }

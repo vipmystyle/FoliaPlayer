@@ -185,17 +185,47 @@ private final class EQProcessor {
 }
 
 enum AudioEnhancer {
-    /// 当前 EQ 增益（音频线程读取，设置变化时更新；简单值替换，无锁）
-    static var currentGains: [Float] = EQPreset.original.gains
-    static var loudnessEnabled: Bool = false
+    /// EQ 增益/响度开关：主线程写、音频线程读，用 NSLock 保护，
+    /// 音频线程每次只取一份完整快照，不读到写一半的值。
+    private static let gainsLock = NSLock()
+    private static var storedGains: [Float] = EQPreset.original.gains
+    private static var storedLoudnessEnabled: Bool = false
+
+    static var currentGains: [Float] {
+        get {
+            gainsLock.lock()
+            defer { gainsLock.unlock() }
+            return storedGains
+        }
+        set {
+            gainsLock.lock()
+            storedGains = newValue
+            gainsLock.unlock()
+        }
+    }
+
+    static var loudnessEnabled: Bool {
+        get {
+            gainsLock.lock()
+            defer { gainsLock.unlock() }
+            return storedLoudnessEnabled
+        }
+        set {
+            gainsLock.lock()
+            storedLoudnessEnabled = newValue
+            gainsLock.unlock()
+        }
+    }
 
     static func updateGains() {
-        currentGains = AppSettings.shared.eqPreset.gains
+        // 预设与自定义互斥，effectiveEQGains 已按当前选择返回对应增益
+        currentGains = AppSettings.shared.effectiveEQGains
         loudnessEnabled = AppSettings.shared.loudnessNormalization
     }
 
     static var isActive: Bool {
-        AppSettings.shared.eqPreset != .original || AppSettings.shared.loudnessNormalization
+        AppSettings.shared.effectiveEQGains.contains { $0 != 0 }
+            || AppSettings.shared.loudnessNormalization
     }
 
     /// 为播放项挂上 EQ/响度处理。失败时静默跳过，绝不影响正常播放。

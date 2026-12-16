@@ -79,8 +79,11 @@ struct ArtworkView: View {
 struct TrackRow: View {
     @EnvironmentObject var player: PlayerManager
     @EnvironmentObject var library: LibraryStore
+    @State private var showShare = false
     var track: Track
     var queue: [Track]
+    /// 在 queue 中的下标（同 id 重复时定位到点的那一次）
+    var queueIndex: Int? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -111,8 +114,22 @@ struct TrackRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            player.play(track: track, in: queue)
-            library.addRecent(track)
+            // 最近播放由 PlayerManager 真正开始播放时统一记录
+            if let queueIndex = queueIndex,
+               queue.indices.contains(queueIndex),
+               queue[queueIndex].id == track.id {
+                player.play(queue, startingAt: queueIndex)
+            } else {
+                player.play(track: track, in: queue)
+            }
+        }
+        .contextMenu {
+            TrackMenuContent(track: track) { showShare = true }
+                .environmentObject(player)
+                .environmentObject(library)
+        }
+        .sheet(isPresented: $showShare) {
+            ShareSheet(items: trackShareItems(track))
         }
     }
 }

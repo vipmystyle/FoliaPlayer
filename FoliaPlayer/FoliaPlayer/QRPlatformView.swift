@@ -15,6 +15,10 @@ struct QRPlatformView: View {
     var loadTracks: (PlatformPlaylistSummary) async throws -> [Track]
     var search: ((String) async throws -> [Track])?
     var logout: () -> Void
+    @EnvironmentObject var player: PlayerManager
+    /// 网易云专属：每日推荐 / 私人 FM 入口（其他平台不显示，
+    /// 推荐接口未核实前不做假入口）。
+    var showNetEaseDiscover: Bool = false
 
     @State private var loggedIn = false
     @State private var playlists: [PlatformPlaylistSummary] = []
@@ -42,6 +46,10 @@ struct QRPlatformView: View {
                         }
                         Spacer()
                         Button("退出登录", role: .destructive) {
+                            // 网易云退出时若 FM 进行中，先停 FM 再退登录
+                            if platform == .netease, player.isFMMode {
+                                player.stopFM()
+                            }
                             logout()
                             loggedIn = false
                             playlists = []
@@ -65,6 +73,22 @@ struct QRPlatformView: View {
                             .foregroundColor(.secondary)
                     }
                     .padding(.vertical, 4)
+                }
+            }
+
+            if showNetEaseDiscover {
+                Section("发现") {
+                    NavigationLink(destination: NetEaseDailyRecommendView()) {
+                        Label("每日推荐", systemImage: "calendar")
+                    }
+                    NavigationLink(destination: NetEaseFMView()) {
+                        Label("私人 FM", systemImage: "radio")
+                    }
+                    Text(loggedIn
+                         ? "每日推荐每天更新；私人 FM 按口味一直推歌，队尾自动补歌。"
+                         : "扫码登录后即可使用每日推荐与私人 FM。")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
 
@@ -117,8 +141,9 @@ struct QRPlatformView: View {
                         if let searchErrorText = searchErrorText {
                             Text(searchErrorText).font(.caption).foregroundColor(.orange)
                         }
-                        ForEach(Array(searchResults.enumerated()), id: \.offset) { _, track in
-                            PlatformTrackRow(track: track, queue: searchResults)
+                        ForEach(Array(searchResults.enumerated()), id: \.offset) { offset, track in
+                            PlatformTrackRow(track: track, queue: searchResults,
+                                             queueIndex: offset)
                         }
                     }
                 }
@@ -179,7 +204,9 @@ struct QRPlatformView: View {
         guard let search = search else { return }
         let query = searchText.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return }
+        LibraryStore.shared.addSearchHistory(query)
         isSearching = true
+        searchErrorText = nil
         Task {
             do {
                 let results = try await search(query)
@@ -210,7 +237,8 @@ struct NetEaseView: View {
             loadPlaylists: { try await NetEaseService.myPlaylists() },
             loadTracks: { try await NetEaseService.playlistTracks(summaryID: $0.id) },
             search: { try await NetEaseService.search($0) },
-            logout: { NetEaseService.logout() }
+            logout: { NetEaseService.logout() },
+            showNetEaseDiscover: true
         )
     }
 }

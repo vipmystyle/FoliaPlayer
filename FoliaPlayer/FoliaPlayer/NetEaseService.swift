@@ -288,6 +288,70 @@ enum NetEaseService {
         )
     }
 
+    // MARK: - 每日推荐 / 私人 FM（需登录，复用已登录 weapi 会话）
+    //
+    // 接口事实来源：NeteaseCloudMusicApi 公开文档的接口说明
+    // （每日推荐歌曲 /recommend/songs、私人 FM /personal_fm），
+    // 对应 weapi 端点如下。解析宽容：字段位置变化时尽量兼容，
+    // 失败时抛错由 UI 提示重试，绝不返回假数据。
+
+    /// 每日推荐歌曲。先试新版 v3（data.dailySongs），
+    /// 无结果或失败再试旧版 v1（recommend 数组）。
+    static func dailyRecommendSongs() async throws -> [Track] {
+        guard isLoggedIn else {
+            throw PlatformError.notConfigured("请先扫码登录网易云音乐，再看每日推荐。")
+        }
+        var lastError: Error?
+        do {
+            let json = try await weapi("/weapi/v3/discovery/recommend/songs")
+            let tracks = parseSongList(json)
+            if !tracks.isEmpty { return tracks }
+        } catch {
+            lastError = error
+        }
+        do {
+            let json = try await weapi("/weapi/v1/discovery/recommend/songs")
+            let tracks = parseSongList(json)
+            if !tracks.isEmpty { return tracks }
+        } catch {
+            lastError = error
+        }
+        if let lastError = lastError {
+            throw lastError
+        }
+        return []
+    }
+
+    /// 私人 FM 一批歌曲（通常数首）。队尾补歌时反复调用。
+    static func personalFMSongs() async throws -> [Track] {
+        guard isLoggedIn else {
+            throw PlatformError.notConfigured("请先扫码登录网易云音乐，再听私人 FM。")
+        }
+        let json = try await weapi("/weapi/v1/radio/get")
+        return parseSongList(json)
+    }
+
+    /// 宽容解析歌曲数组：兼容 data.dailySongs / data 数组 /
+    /// recommend / songs 等已知返回形态，逐首用 mapSong 映射
+    /// （ar/artists、al/album、dt/duration 均已兼容）。
+    private static func parseSongList(_ json: JSONDict) -> [Track] {
+        var candidates: [[JSONDict]] = []
+        if let data = JSONHelper.dict(json["data"]) {
+            candidates.append(JSONHelper.dictArray(data["dailySongs"]))
+            candidates.append(JSONHelper.dictArray(data["songs"]))
+            candidates.append(JSONHelper.dictArray(data["recommend"]))
+        }
+        candidates.append(JSONHelper.dictArray(json["data"]))
+        candidates.append(JSONHelper.dictArray(json["recommend"]))
+        candidates.append(JSONHelper.dictArray(json["songs"]))
+        candidates.append(JSONHelper.dictArray(json["dailySongs"]))
+        for candidate in candidates where !candidate.isEmpty {
+            let tracks = candidate.compactMap(mapSong)
+            if !tracks.isEmpty { return tracks }
+        }
+        return []
+    }
+
     // MARK: - 搜索
 
     static func search(_ query: String) async throws -> [Track] {

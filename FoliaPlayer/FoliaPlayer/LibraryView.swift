@@ -25,8 +25,8 @@ struct LibraryView: View {
                     .padding()
                 } else {
                     List {
-                        ForEach(library.localTracks) { track in
-                            TrackRow(track: track, queue: library.localTracks)
+                        ForEach(Array(library.localTracks.enumerated()), id: \.offset) { offset, track in
+                            TrackRow(track: track, queue: library.localTracks, queueIndex: offset)
                                 .swipeActions(edge: .trailing) {
                                     Button(role: .destructive) {
                                         library.deleteLocal(track)
@@ -74,20 +74,47 @@ struct FavoritesView: View {
                         Text("点歌曲旁边的爱心即可收藏")
                             .foregroundColor(.secondary)
                     } else {
-                        ForEach(library.favorites) { track in
-                            TrackRow(track: track, queue: library.favorites)
+                        ForEach(Array(library.favorites.enumerated()), id: \.offset) { offset, track in
+                            TrackRow(track: track, queue: library.favorites, queueIndex: offset)
+                                .swipeActions(edge: .trailing) {
+                                    Button(role: .destructive) {
+                                        library.toggleFavorite(track)
+                                    } label: {
+                                        Label("取消收藏", systemImage: "heart.slash")
+                                    }
+                                }
                         }
                     }
                 }
-                Section("最近播放") {
+                Section {
                     if library.recent.isEmpty {
                         Text("还没有播放记录")
                             .foregroundColor(.secondary)
                     } else {
-                        ForEach(library.recent) { track in
-                            TrackRow(track: track, queue: library.recent)
+                        ForEach(Array(library.recent.enumerated()), id: \.offset) { offset, track in
+                            TrackRow(track: track, queue: library.recent, queueIndex: offset)
+                                .swipeActions(edge: .trailing) {
+                                    Button(role: .destructive) {
+                                        library.removeRecent(track)
+                                    } label: {
+                                        Label("删除记录", systemImage: "trash")
+                                    }
+                                }
                         }
                     }
+                } header: {
+                    HStack {
+                        Text("最近播放")
+                        Spacer()
+                        if !library.recent.isEmpty {
+                            Button("清空") {
+                                library.clearRecent()
+                            }
+                            .font(.caption)
+                        }
+                    }
+                } footer: {
+                    Text("自动切歌、队列点跳、锁屏切歌都会记录；左滑可删除单条。")
                 }
             }
             .listStyle(.insetGrouped)

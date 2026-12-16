@@ -510,8 +510,8 @@ struct DeezerSearchView: View {
                 Section { Text(errorText).foregroundColor(.red) }
             } else if !results.isEmpty {
                 Section("结果") {
-                    ForEach(results) { track in
-                        PlatformTrackRow(track: track, queue: results)
+                    ForEach(Array(results.enumerated()), id: \.offset) { offset, track in
+                        PlatformTrackRow(track: track, queue: results, queueIndex: offset)
                     }
                 }
             }
@@ -524,6 +524,7 @@ struct DeezerSearchView: View {
     private func search() {
         let term = query.trimmingCharacters(in: .whitespaces)
         guard !term.isEmpty else { return }
+        LibraryStore.shared.addSearchHistory(term)
         isLoading = true
         errorText = nil
         Task {

@@ -365,11 +365,14 @@ struct NowPlayingView: View {
 
             HStack(spacing: 30) {
                 Button {
-                    player.shuffle.toggle()
+                    player.toggleShuffle()
                 } label: {
                     Image(systemName: "shuffle")
                         .foregroundColor(player.shuffle ? .pink : .white.opacity(0.7))
                 }
+                // FM 按推歌顺序播，随机/循环禁用，UI 与行为一致
+                .disabled(player.isFMMode)
+                .opacity(player.isFMMode ? 0.35 : 1)
                 Button {
                     player.previous()
                 } label: {
@@ -397,13 +400,38 @@ struct NowPlayingView: View {
                     Image(systemName: player.repeatMode == .one ? "repeat.1" : "repeat")
                         .foregroundColor(player.repeatMode == .off ? .white.opacity(0.7) : .pink)
                 }
+                .disabled(player.isFMMode)
+                .opacity(player.isFMMode ? 0.35 : 1)
             }
 
-            HStack {
+            if player.isFMMode {
+                HStack(spacing: 8) {
+                    Image(systemName: "radio")
+                    Text("私人 FM · 点下一首跳过（暂不支持「不喜欢」反馈）")
+                        .lineLimit(1)
+                    Spacer()
+                    Button("退出 FM") {
+                        player.stopFM()
+                    }
+                    .font(.caption).bold()
+                }
+                .font(.caption)
+                .foregroundColor(.white.opacity(0.9))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.pink.opacity(0.45)))
+            }
+
+            HStack(spacing: 16) {
                 Text("倍速 \(String(format: "%.2g", player.rate))x · \(player.repeatMode.rawValue)")
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.65))
+                    .lineLimit(1)
                 Spacer()
+                sleepTimerMenu
+                AirPlayRoutePickerView()
+                    .frame(width: 28, height: 28)
+                    .accessibilityLabel("AirPlay 输出设备")
                 Button {
                     showQueue = true
                 } label: {
@@ -414,46 +442,139 @@ struct NowPlayingView: View {
             }
         }
     }
+
+    /// 睡眠定时入口：15/30/45/60 分钟、播完本曲停止、关闭；
+    /// 启用后显示剩余时间。
+    private var sleepTimerMenu: some View {
+        Menu {
+            Button {
+                player.clearSleepTimer()
+            } label: {
+                Label("关闭", systemImage: player.sleepTimerMinutes == 0
+                      ? "checkmark" : "moon.zzz")
+            }
+            ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                Button {
+                    player.setSleepTimer(minutes: minutes)
+                } label: {
+                    Label("\(minutes) 分钟后停止",
+                          systemImage: player.sleepTimerMinutes == minutes
+                          ? "checkmark" : "timer")
+                }
+            }
+            Button {
+                player.setSleepStopAfterCurrent()
+            } label: {
+                Label("播完本曲停止",
+                      systemImage: player.sleepStopAfterCurrent
+                      ? "checkmark" : "moon")
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "moon.zzz")
+                if player.sleepStopAfterCurrent {
+                    Text("播完停止")
+                } else if player.sleepRemainingSeconds > 0 {
+                    Text(formatTime(Double(player.sleepRemainingSeconds)))
+                }
+            }
+            .font(.caption)
+            .foregroundColor(player.sleepTimerMinutes != 0
+                             ? .pink : .white.opacity(0.85))
+        }
+        .accessibilityLabel("睡眠定时")
+    }
 }
 
 struct QueueView: View {
     @EnvironmentObject var player: PlayerManager
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmClear = false
 
     var body: some View {
         NavigationView {
             List {
-                ForEach(Array(player.queue.enumerated()), id: \.offset) { index, track in
-                    HStack(spacing: 12) {
-                        ArtworkView(track: track, size: 44)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(track.title)
-                                .lineLimit(1)
-                                .foregroundColor(index == player.currentIndex ? .pink : .primary)
-                            Text(track.artist)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        if index == player.currentIndex {
-                            Image(systemName: player.isPlaying ? "speaker.wave.2.fill" : "pause.fill")
-                                .foregroundColor(.pink)
+                if player.isFMMode {
+                    Section {
+                        Label("私人 FM 模式：接近队尾自动补歌，点下一首跳过。暂不支持「不喜欢」反馈。",
+                              systemImage: "radio")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Button("退出私人 FM（当前歌曲继续播）",
+                               role: .destructive) {
+                            player.stopFM()
                         }
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        player.playQueueIndex(index)
-                        dismiss()
+                }
+                if player.queue.isEmpty {
+                    Section {
+                        Text("队列是空的。在歌曲列表里长按歌曲可「下一首播放」或「添加到队列」。")
+                            .foregroundColor(.secondary)
+                    }
+                } else {
+                    Section {
+                        ForEach(Array(player.queue.enumerated()),
+                                id: \.offset) { index, track in
+                            HStack(spacing: 12) {
+                                ArtworkView(track: track, size: 44)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(track.title)
+                                        .lineLimit(1)
+                                        .foregroundColor(index == player.currentIndex
+                                                         ? .pink : .primary)
+                                    Text(track.artist)
+                                        .font(.caption)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if index == player.currentIndex {
+                                    Image(systemName: player.isPlaying
+                                          ? "speaker.wave.2.fill" : "pause.fill")
+                                        .foregroundColor(.pink)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                player.playQueueIndex(index)
+                                dismiss()
+                            }
+                        }
+                        .onDelete { offsets in
+                            player.removeQueueItems(at: offsets)
+                        }
+                        .onMove { source, destination in
+                            player.moveQueueItems(from: source,
+                                                  to: destination)
+                        }
+                    } header: {
+                        Text("共 \(player.queue.count) 首 · 左滑删除，点「编辑」拖动排序")
                     }
                 }
             }
-            .listStyle(.plain)
+            .listStyle(.insetGrouped)
             .navigationTitle("播放队列")
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { dismiss() }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    EditButton()
                 }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    HStack(spacing: 16) {
+                        Button("清空") {
+                            confirmClear = true
+                        }
+                        .disabled(player.queue.count <= 1)
+                        Button("完成") { dismiss() }
+                    }
+                }
+            }
+            .confirmationDialog("清空播放队列？将保留正在播放的这一首。",
+                                isPresented: $confirmClear,
+                                titleVisibility: .visible) {
+                Button("清空（保留当前歌曲）", role: .destructive) {
+                    player.clearQueue(keepCurrent: true)
+                }
+                Button("取消", role: .cancel) {}
             }
         }
         .navigationViewStyle(.stack)

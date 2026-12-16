@@ -14,8 +14,8 @@ struct SettingsView: View {
     @State private var refreshToken = 0
 
     private var appVersion: String {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.3.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "5"
         return "v\(version)（\(build)）"
     }
 
@@ -114,7 +114,10 @@ struct SettingsView: View {
     private func logout(_ kind: PlatformKind) {
         switch kind {
         case .qq: QQMusicService.logout()
-        case .netease: NetEaseService.logout()
+        case .netease:
+            // 网易云退出时若 FM 进行中，先停 FM（清补歌来源）再退登录
+            if player.isFMMode { player.stopFM() }
+            NetEaseService.logout()
         case .kugou: KugouService.logout()
         case .bilibili: BilibiliService.logout()
         case .spotify:
@@ -186,11 +189,43 @@ struct SettingsView: View {
                     Text(preset.rawValue).tag(preset)
                 }
             }
+            // 自定义 EQ：拖动任意滑杆即自动切到「自定义」，
+            // 与预设互斥；选回预设即恢复预设增益，自定义值会保留。
+            ForEach(Array(eqBandLabels.enumerated()), id: \.offset) { index, label in
+                HStack(spacing: 10) {
+                    Text(label)
+                        .font(.caption)
+                        .frame(width: 52, alignment: .leading)
+                    Slider(
+                        value: Binding(
+                            get: { Double(settings.effectiveEQGains[index]) },
+                            set: { settings.setCustomEQGain(Float($0), at: index) }
+                        ),
+                        in: -12...12,
+                        step: 1
+                    )
+                    Text(String(format: "%+.0f dB",
+                                settings.effectiveEQGains[index]))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .frame(width: 52, alignment: .trailing)
+                }
+            }
+            if settings.eqPreset == .custom {
+                Button("重置自定义均衡器") {
+                    settings.customEQGains = [0, 0, 0, 0, 0]
+                }
+                .font(.subheadline)
+            }
             Toggle("响度均衡", isOn: $settings.loudnessNormalization)
-            Text("均衡器在本机实时处理声音（低音/人声/高音等预设）；响度均衡让不同歌曲音量更接近，不再忽大忽小。处理只在你的设备上进行。")
+            Text("均衡器在本机实时处理声音：选预设（流行/摇滚/人声等）用预设增益，拖动上方滑杆则自动切换为「自定义」，两者互斥。响度均衡让不同歌曲音量更接近。处理只在你的设备上进行。")
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
+    }
+
+    private var eqBandLabels: [String] {
+        ["60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz"]
     }
 
     // MARK: 播放
@@ -222,16 +257,27 @@ struct SettingsView: View {
 
             Picker("睡眠定时", selection: Binding(
                 get: { player.sleepTimerMinutes },
-                set: { player.setSleepTimer(minutes: $0) }
+                set: { value in
+                    if value == -1 {
+                        player.setSleepStopAfterCurrent()
+                    } else {
+                        player.setSleepTimer(minutes: value)
+                    }
+                }
             )) {
                 Text("关闭").tag(0)
                 Text("15 分钟").tag(15)
                 Text("30 分钟").tag(30)
                 Text("45 分钟").tag(45)
                 Text("60 分钟").tag(60)
+                Text("播完本曲停止").tag(-1)
             }
-            if player.sleepTimerMinutes > 0 {
-                Text("将在 \(player.sleepTimerMinutes) 分钟后停止播放。")
+            if player.sleepStopAfterCurrent {
+                Text("将在本曲播完后停止播放。播放页也有睡眠定时入口。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else if player.sleepRemainingSeconds > 0 {
+                Text("将在 \(formatTime(Double(player.sleepRemainingSeconds))) 后停止播放。播放页也有睡眠定时入口。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -409,6 +455,14 @@ struct PrivacyView: View {
 struct ChangelogView: View {
     var body: some View {
         List {
+            Section("v1.4.0 — 发现与队列版") {
+                changelogRow("每日推荐 / 私人 FM", "网易云平台页新增「发现」：每日推荐歌曲列表、私人 FM（队尾自动补歌，点下一首跳过）。需先扫码登录网易云；暂不支持「不喜欢」反馈，QQ / 酷狗推荐未核实暂不提供。")
+                changelogRow("队列编辑", "播放队列可左滑删除、拖动排序、清空（保留当前）；在歌曲列表（在线搜索、本地、收藏、平台歌单等）长按歌曲可下一首播放、添加到队列、收藏或分享。")
+                changelogRow("歌单页增强", "歌单头部可播放全部 / 随机播放；平台歌单页支持歌单内搜索过滤与下拉刷新（导入歌单详情暂不支持内搜索与下拉刷新）。")
+                changelogRow("搜索历史", "在线与各平台搜索都会记在本机（最多 20 条），搜索页空态点选重搜，可单条删除或清空。")
+                changelogRow("播放页补齐", "睡眠定时入口（15/30/45/60 分钟、播完本曲停止、剩余时间）、AirPlay 输出选择；设置里可拖动 5 段滑杆自定义均衡器。")
+                changelogRow("最近播放修复", "自动切歌、队列点跳、锁屏切歌都会记录最近播放；收藏页左滑可删除单条记录。")
+            }
             Section("v1.3.0 — 全平台歌单版") {
                 changelogRow("更多平台", "新增 TIDAL 扫码登录；YouTube Music / Apple Music / SoundCloud / 咪咕一键官方网页登录（这些平台没有第三方扫码）；新增飞牛音乐 NAS 登录；汽水 / 波点协议受限，诚实标注并保留导入兜底。")
                 changelogRow("全部歌单", "所有平台登录后分页拉全个人歌单与收藏 / 喜欢，不再只拉第一页或被数量上限截断。")

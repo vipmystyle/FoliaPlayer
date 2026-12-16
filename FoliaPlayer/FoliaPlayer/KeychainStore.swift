@@ -83,6 +83,8 @@ enum CredentialKeys {
     }
 
     /// 全部平台的钥匙串键名（含扫码 Cookie 与登录标记）。
+    /// 飞牛 deviceId 退出登录时保留（见 FnMusicService），但清除全部
+    /// 登录数据时一并删除，故只补在这里、不进 allKeys(for:)。
     static var everyKey: [String] {
         var keys: [String] = []
         for platform in PlatformKind.allCases {
@@ -90,6 +92,7 @@ enum CredentialKeys {
             keys.append("qrlogin.\(platform.rawValue).cookies")
             keys.append("qrlogin.\(platform.rawValue).loggedIn")
         }
+        keys.append("fnmusic.deviceId")
         return keys
     }
 }

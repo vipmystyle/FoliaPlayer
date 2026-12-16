@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SearchView: View {
+    @EnvironmentObject var library: LibraryStore
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var query = ""
     @State private var source = "apple"
@@ -32,25 +33,34 @@ struct SearchView: View {
                             Spacer()
                         }
                         .padding(.top, 40)
-                    } else if let errorText = errorText {
-                        Text(errorText)
-                            .foregroundColor(.secondary)
-                            .padding(.top, 40)
-                    } else if results.isEmpty {
-                        VStack(spacing: 10) {
-                            Image(systemName: "music.mic")
-                                .font(.system(size: 44))
+                    } else if let errorText = errorText, results.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(errorText)
                                 .foregroundColor(.secondary)
-                            Text("搜歌名或歌手，在线播放并看全屏歌词")
-                                .foregroundColor(.secondary)
-                                .multilineTextAlignment(.center)
+                            if !library.searchHistory.isEmpty {
+                                searchHistorySection
+                            }
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 60)
+                        .padding(.top, 20)
+                    } else if results.isEmpty {
+                        if library.searchHistory.isEmpty {
+                            VStack(spacing: 10) {
+                                Image(systemName: "music.mic")
+                                    .font(.system(size: 44))
+                                    .foregroundColor(.secondary)
+                                Text("搜歌名或歌手，在线播放并看全屏歌词")
+                                    .foregroundColor(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 60)
+                        } else {
+                            searchHistorySection
+                        }
                     } else {
                         LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(results) { track in
-                                TrackRow(track: track, queue: results)
+                            ForEach(Array(results.enumerated()), id: \.offset) { offset, track in
+                                TrackRow(track: track, queue: results, queueIndex: offset)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 4)
                             }
@@ -68,9 +78,53 @@ struct SearchView: View {
         .navigationViewStyle(.stack)
     }
 
+    /// 搜索历史（只存本机，最多 20 条）：点选重搜，可单条删除或清空。
+    private var searchHistorySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("搜索历史")
+                    .font(.headline)
+                Spacer()
+                Button("清空") {
+                    library.clearSearchHistory()
+                }
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            }
+            ForEach(library.searchHistory, id: \.self) { term in
+                HStack(spacing: 10) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundColor(.secondary)
+                    Text(term)
+                        .lineLimit(1)
+                    Spacer()
+                    Button {
+                        library.removeSearchHistory(term)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("删除这条搜索历史")
+                }
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    query = term
+                    search()
+                }
+            }
+            Text("搜索历史只保存在这台设备上，不会上传。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .padding(.top, 8)
+    }
+
     private func search() {
         let term = query.trimmingCharacters(in: .whitespaces)
         guard !term.isEmpty else { return }
+        library.addSearchHistory(term)
         isLoading = true
         errorText = nil
         Task {

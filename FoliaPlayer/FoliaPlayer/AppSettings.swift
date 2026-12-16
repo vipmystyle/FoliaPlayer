@@ -40,10 +40,13 @@ enum EQPreset: String, CaseIterable, Identifiable {
     case vocal = "人声"
     case bass = "低音增强"
     case treble = "高音清亮"
+    case custom = "自定义"
 
     var id: String { rawValue }
 
-    /// 5 段增益（dB）：60Hz / 230Hz / 910Hz / 3.6kHz / 14kHz
+    /// 5 段增益（dB）：60Hz / 230Hz / 910Hz / 3.6kHz / 14kHz。
+    /// 自定义档的实际增益存在 AppSettings.customEQGains，
+    /// 请通过 AppSettings.effectiveEQGains 读取，不要直接用这里的值。
     var gains: [Float] {
         switch self {
         case .original: return [0, 0, 0, 0, 0]
@@ -53,6 +56,7 @@ enum EQPreset: String, CaseIterable, Identifiable {
         case .vocal: return [-2, 0, 4, 3, 1]
         case .bass: return [6, 4, 0, -1, -1]
         case .treble: return [-1, -1, 0, 3, 6]
+        case .custom: return [0, 0, 0, 0, 0]
         }
     }
 }
@@ -103,6 +107,49 @@ final class AppSettings: ObservableObject {
             AudioEnhancer.updateGains()
         }
     }
+    /// 自定义 EQ 5 段增益（dB，-12…+12）。与预设互斥：
+    /// 选预设用预设增益，选「自定义」用这组增益，拖动滑杆自动切到自定义。
+    @Published var customEQGains: [Float] {
+        didSet {
+            defaults.set(customEQGains.map { Double($0) },
+                         forKey: "settings.customEQGains")
+            AudioEnhancer.updateGains()
+        }
+    }
+
+    /// 当前实际生效的 EQ 增益（预设或自定义，二选一）。
+    var effectiveEQGains: [Float] {
+        if eqPreset == .custom {
+            return Self.normalizedEQGains(customEQGains)
+        }
+        return eqPreset.gains
+    }
+
+    static func normalizedEQGains(_ gains: [Float]) -> [Float] {
+        var result: [Float] = []
+        for index in 0..<5 {
+            let value: Float = index < gains.count ? gains[index] : 0
+            result.append(min(12, max(-12, value)))
+        }
+        return result
+    }
+
+    /// 拖动自定义滑杆前调用：若当前是预设，先把预设增益抄为自定义起点
+    /// 再切到自定义，避免声音突然跳变。
+    func beginCustomEQFromCurrent() {
+        if eqPreset != .custom {
+            customEQGains = eqPreset.gains
+            eqPreset = .custom
+        }
+    }
+
+    func setCustomEQGain(_ value: Float, at index: Int) {
+        guard index >= 0, index < 5 else { return }
+        beginCustomEQFromCurrent()
+        var gains = Self.normalizedEQGains(customEQGains)
+        gains[index] = min(12, max(-12, value))
+        customEQGains = gains
+    }
     @Published var loudnessNormalization: Bool {
         didSet {
             defaults.set(loudnessNormalization, forKey: "settings.loudness")
@@ -134,6 +181,8 @@ final class AppSettings: ObservableObject {
         wifiQuality = AudioQuality(rawValue: defaults.string(forKey: "settings.wifiQuality") ?? "") ?? .auto
         cellularQuality = AudioQuality(rawValue: defaults.string(forKey: "settings.cellularQuality") ?? "") ?? .auto
         eqPreset = EQPreset(rawValue: defaults.string(forKey: "settings.eqPreset") ?? "") ?? .original
+        let savedCustom = (defaults.array(forKey: "settings.customEQGains") as? [Double]) ?? []
+        customEQGains = Self.normalizedEQGains(savedCustom.map { Float($0) })
         loudnessNormalization = defaults.bool(forKey: "settings.loudness")
         crossfadeSeconds = defaults.double(forKey: "settings.crossfade")
         lyricsTheme = LyricsTheme(rawValue: defaults.string(forKey: "settings.lyricsTheme") ?? "") ?? .flow

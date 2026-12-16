@@ -3,9 +3,15 @@ import Combine
 import AVFoundation
 
 final class LibraryStore: ObservableObject {
+    /// 全局单例：App 注入的 EnvironmentObject 与各处直接记录
+    /// （搜索历史 / 最近播放）必须是同一个实例，避免数据分叉。
+    static let shared = LibraryStore()
+
     @Published var localTracks: [Track] = []
     @Published var favorites: [Track] = []
     @Published var recent: [Track] = []
+    /// 搜索历史关键词（最新在前，上限 20，只存本机 JSON）。
+    @Published var searchHistory: [String] = []
 
     static var documentsURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -15,6 +21,23 @@ final class LibraryStore: ObservableObject {
         localTracks = Self.load("localTracks.json")
         favorites = Self.load("favorites.json")
         recent = Self.load("recent.json")
+        searchHistory = Self.loadStrings("searchHistory.json")
+    }
+
+    private static func loadStrings(_ name: String) -> [String] {
+        let url = documentsURL.appendingPathComponent(name)
+        guard let data = try? Data(contentsOf: url),
+              let values = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return Array(values.prefix(20))
+    }
+
+    private func saveStrings(_ values: [String], _ name: String) {
+        let url = Self.documentsURL.appendingPathComponent(name)
+        if let data = try? JSONEncoder().encode(values) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     // MARK: - Persistence (JSON files in Documents)
@@ -74,11 +97,52 @@ final class LibraryStore: ObservableObject {
         save(recent, "recent.json")
     }
 
+    /// 记录最近播放：由 PlayerManager 在真正开始播放时统一调用
+    /// （点播 / 自动切歌 / 队列点跳 / 锁屏切歌 / 淡入淡出扶正都走这里）。
+    /// 同一首去重并移到最前，上限 50 首。
     func addRecent(_ track: Track) {
         recent.removeAll { $0.id == track.id }
         recent.insert(track, at: 0)
         if recent.count > 50 { recent = Array(recent.prefix(50)) }
         save(recent, "recent.json")
+    }
+
+    func removeRecent(_ track: Track) {
+        recent.removeAll { $0.id == track.id }
+        save(recent, "recent.json")
+    }
+
+    func removeRecent(at offsets: IndexSet) {
+        recent.remove(atOffsets: offsets)
+        save(recent, "recent.json")
+    }
+
+    func clearRecent() {
+        recent = []
+        save(recent, "recent.json")
+    }
+
+    // MARK: - 搜索历史（只存本机，上限 20）
+
+    func addSearchHistory(_ term: String) {
+        let keyword = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        searchHistory.removeAll { $0 == keyword }
+        searchHistory.insert(keyword, at: 0)
+        if searchHistory.count > 20 {
+            searchHistory = Array(searchHistory.prefix(20))
+        }
+        saveStrings(searchHistory, "searchHistory.json")
+    }
+
+    func removeSearchHistory(_ term: String) {
+        searchHistory.removeAll { $0 == term }
+        saveStrings(searchHistory, "searchHistory.json")
+    }
+
+    func clearSearchHistory() {
+        searchHistory = []
+        saveStrings(searchHistory, "searchHistory.json")
     }
 
     // MARK: - Local import
