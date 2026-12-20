@@ -423,16 +423,25 @@ struct NowPlayingView: View {
             Group {
                 if player.lyrics.isEmpty {
                     VStack(spacing: 10) {
-                        Image(systemName: "text.quote")
-                            .font(.system(size: 34))
-                            .foregroundColor(.white.opacity(0.6))
-                        Text("暂无同步歌词")
-                            .foregroundColor(.white.opacity(0.7))
-                        Text("在线歌曲会自动匹配歌词；本地歌曲可导入同名 .lrc 文件。")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.5))
-                            .multilineTextAlignment(.center)
+                        if player.isLoadingLyrics {
+                            ProgressView()
+                                .progressViewStyle(
+                                    CircularProgressViewStyle(tint: .white))
+                            Text("正在匹配歌词…")
+                                .foregroundColor(.white.opacity(0.7))
+                        } else {
+                            Image(systemName: "text.quote")
+                                .font(.system(size: 34))
+                                .foregroundColor(.white.opacity(0.6))
+                            Text("暂无同步歌词")
+                                .foregroundColor(.white.opacity(0.7))
+                            Text("已按歌名+歌手匹配过公开歌词库，这首暂时没有；本地歌曲可导入同名 .lrc 文件。")
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.5))
+                                .multilineTextAlignment(.center)
+                        }
                     }
+                    .padding(.horizontal, 24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     if settings.lyricsTheme == .karaoke {

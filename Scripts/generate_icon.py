@@ -17,6 +17,7 @@ Embedded base64: 372172 chars.
 """
 import base64
 import os
+import struct
 
 OUT = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -3758,6 +3759,16 @@ def main():
     png = base64.b64decode(ICON_PNG_B64)
     if not png.startswith(b"\x89PNG\r\n\x1a\n"):
         raise SystemExit("embedded icon data is not a PNG")
+    # 校验 IHDR：必须 1024x1024 且无 alpha 通道（colour type 3=调色板，
+    # 2=RGB；4/6 带 alpha 会被 iOS 图标拒绝）。校验失败让 CI 直接红，
+    # 不要再静默产出无图标的 IPA（v1.6.1 占位网格图标的教训：
+    # Contents.json 旧写法 idiom=iphone/ipad + 1024 尺寸不合规，
+    # actool 直接忽略整个图标集、构建却不报错）。
+    width, height = struct.unpack(">II", png[16:24])
+    colour_type = png[25]
+    if (width, height) != (1024, 1024) or colour_type in (4, 6):
+        raise SystemExit(
+            f"icon PNG invalid: {width}x{height} colour_type={colour_type}")
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "wb") as f:
         f.write(png)

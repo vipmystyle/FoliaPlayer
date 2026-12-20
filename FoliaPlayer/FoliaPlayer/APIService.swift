@@ -207,11 +207,20 @@ enum APIService {
             lines = platformResult.lines
             definitive = platformResult.definitive
         } else {
-            lines = await fetchLRCLIBLyrics(title: track.title, artist: track.artist,
-                                            album: track.album, duration: track.duration)
-            // 无平台键时 LRCLIB 就是该键的确定结果；有平台键时
-            // 只是兜底，短 TTL 缓存，不挡平台逐字歌词。
-            definitive = track.resolveKey?.isEmpty ?? true
+            // 免费源 / 自定义源 / 聚合搜索的曲目没有平台歌词键，
+            // 以前只回退 LRCLIB：中文歌和标题带杂质的曲目基本匹配不到，
+            // 表现为「搜到的歌没有同步歌词」。现在先按清洗后的
+            // 歌名+歌手去网易公开搜索匹配同名曲目、取其歌词
+            // （公开接口，不绕会员），再回退 LRCLIB。
+            if let matched = await fetchMatchedNetEaseLyrics(for: track),
+               !matched.isEmpty {
+                lines = matched
+            } else {
+                lines = await fetchLRCLIBLyrics(title: track.title, artist: track.artist,
+                                                album: track.album, duration: track.duration)
+            }
+            // 匹配/兜底结果只短 TTL 缓存，不挡之后能拿到的平台逐字歌词。
+            definitive = false
         }
         // 校验：末行时间明显超出曲目时长（>8 秒）说明匹配到了别的版本
         // （如加长版/现场版），整份弃用，避免越播越错位。
@@ -441,6 +450,161 @@ enum APIService {
         return WordLyricsParser.hasWordTiming(lines) ? (lines, true) : nil
     }
 
+
+    // MARK: 按歌名+歌手匹配歌词（免费源 / 自定义源 / 聚合搜索曲目）
+
+    /// 清洗歌名：去掉括号备注（Live/Remix/原唱…）、feat. 尾巴、
+    /// 文件扩展名与下划线，提高跨平台匹配率。
+    static func cleanedLyricTitle(_ raw: String) -> String {
+        var title = raw
+        for ext in [".mp3", ".flac", ".m4a", ".wav", ".ogg"] {
+            if title.lowercased().hasSuffix(ext) {
+                title = String(title.dropLast(ext.count))
+            }
+        }
+        title = title.replacingOccurrences(of: "_", with: " ")
+        // 去掉成对括号段：(...)（...）[...]【...】
+        let pairs: [(Character, Character)] = [
+            ("(", ")"), ("（", "）"), ("[", "]"), ("【", "】")
+        ]
+        for (open, close) in pairs {
+            while let start = title.firstIndex(of: open),
+                  let end = title[start...].firstIndex(of: close) {
+                title.removeSubrange(start...end)
+            }
+        }
+        // 去掉 feat./ft. 及其后内容、以及 " - " 后的版本备注
+        for marker in [" feat.", " feat ", " ft.", " featuring "] {
+            if let range = title.range(of: marker, options: .caseInsensitive) {
+                title = String(title[..<range.lowerBound])
+                break
+            }
+        }
+        if let dash = title.range(of: " - ") {
+            title = String(title[..<dash.lowerBound])
+        }
+        return title.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 清洗歌手：只取第一位，滤掉「未知歌手」类占位。
+    static func cleanedLyricArtist(_ raw: String) -> String {
+        let separators = CharacterSet(charactersIn: "/,、&")
+        var artist = raw.components(separatedBy: separators).first ?? raw
+        for marker in [" feat.", " ft."] {
+            if let range = artist.range(of: marker, options: .caseInsensitive) {
+                artist = String(artist[..<range.lowerBound])
+                break
+            }
+        }
+        artist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        if artist.isEmpty || artist.contains("未知") { return "" }
+        return artist
+    }
+
+    /// 归一化比对键：小写、只留字母数字（含中文），去空格标点。
+    private static func normalizedMatchKey(_ text: String) -> String {
+        let scalars = text.lowercased().unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    private struct NetEaseSearchResponse: Decodable {
+        struct Song: Decodable {
+            struct Artist: Decodable { var name: String? }
+            var id: Int
+            var name: String?
+            var ar: [Artist]?
+            var dt: Int?
+        }
+        struct Result: Decodable { var songs: [Song]? }
+        var result: Result?
+    }
+
+    /// 网易公开搜索（cloudsearch/pc，匿名可达）按歌名+歌手找同名曲目，
+    /// 打分选最像的一首（歌名归一化相等/包含、歌手命中、时长接近），
+    /// 达不到门槛宁可无歌词也不给错歌词；命中后复用网易歌词通道
+    /// （逐字 YRC 优先、行级回退）。
+    private static func fetchMatchedNetEaseLyrics(
+        for track: Track) async -> [LyricLine]? {
+        let title = cleanedLyricTitle(track.title)
+        let artist = cleanedLyricArtist(track.artist)
+        guard !title.isEmpty else { return nil }
+        let titleKey = normalizedMatchKey(title)
+        let artistKey = normalizedMatchKey(artist)
+        guard !titleKey.isEmpty else { return nil }
+
+        var queries = [artist.isEmpty ? title : "\(title) \(artist)"]
+        if !artist.isEmpty { queries.append(title) }
+
+        var bestID: Int? = nil
+        var bestScore = 0
+        for query in queries {
+            var components = URLComponents(
+                string: "https://music.163.com/api/cloudsearch/pc")!
+            components.queryItems = [
+                URLQueryItem(name: "s", value: query),
+                URLQueryItem(name: "type", value: "1"),
+                URLQueryItem(name: "offset", value: "0"),
+                URLQueryItem(name: "limit", value: "10")
+            ]
+            guard let url = components.url else { continue }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 15
+            request.setValue("https://music.163.com", forHTTPHeaderField: "Referer")
+            request.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+            guard let (data, _) = try? await URLSession.shared.data(for: request),
+                  let decoded = try? JSONDecoder().decode(
+                    NetEaseSearchResponse.self, from: data),
+                  let songs = decoded.result?.songs else {
+                continue
+            }
+            for song in songs {
+                let songTitleKey = normalizedMatchKey(
+                    cleanedLyricTitle(song.name ?? ""))
+                guard !songTitleKey.isEmpty else { continue }
+                var score = 0
+                if songTitleKey == titleKey {
+                    score += 100
+                } else if songTitleKey.contains(titleKey)
+                            || titleKey.contains(songTitleKey) {
+                    score += 60
+                } else {
+                    continue
+                }
+                if !artistKey.isEmpty {
+                    let names = (song.ar ?? []).compactMap { $0.name }
+                    let hit = names.contains {
+                        let key = normalizedMatchKey($0)
+                        return !key.isEmpty
+                            && (key == artistKey || key.contains(artistKey)
+                                || artistKey.contains(key))
+                    }
+                    if hit { score += 50 }
+                }
+                if let duration = track.duration, duration > 0,
+                   let dt = song.dt, dt > 0 {
+                    let diff = abs(Double(dt) / 1000.0 - duration)
+                    if diff > 25 {
+                        // 时长差太多多半是别的版本，歌词会对不上
+                        continue
+                    }
+                    score += max(0, 25 - Int(diff))
+                }
+                if score > bestScore {
+                    bestScore = score
+                    bestID = song.id
+                }
+            }
+            // 第一轮（歌名+歌手）已有强匹配就不再只用歌名搜
+            if bestScore >= 150 { break }
+        }
+        // 门槛：歌名相等(100) 或包含(60)+歌手命中(50) 起步，
+        // 避免把同名不同歌的歌词安到这首上。
+        guard let songID = bestID, bestScore >= 100 else { return nil }
+        return await fetchNetEaseLyrics(songID: String(songID))?.lines
+    }
+
     /// GET 并解析为 JSON 字典；失败返回 nil（歌词通道一律静默回退）。
     private static func fetchJSON(_ url: URL) async -> [String: Any]? {
         var request = URLRequest(url: url)
@@ -468,8 +632,21 @@ enum APIService {
         var duration: Double?
     }
 
+    /// LRCLIB 要求带可识别的 User-Agent，统一走这里。
+    private static func lrclibData(_ url: URL) async throws -> (Data, URLResponse) {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("FoliaPlayer/1.6.2 (personal music player)",
+                         forHTTPHeaderField: "User-Agent")
+        return try await URLSession.shared.data(for: request)
+    }
+
     private static func fetchLRCLIBLyrics(title: String, artist: String,
                                           album: String?, duration: Double?) async -> [LyricLine] {
+        // 用清洗后的歌名/歌手匹配（去括号备注、feat. 等杂质）
+        let title = cleanedLyricTitle(title)
+        let artist = cleanedLyricArtist(artist)
+        guard !title.isEmpty else { return [] }
         // 先精确匹配：带 album_name + duration，LRCLIB 按时长挑对版本
         var components = URLComponents(string: "https://lrclib.net/api/get")!
         var queryItems = [
@@ -484,7 +661,7 @@ enum APIService {
         }
         components.queryItems = queryItems
         if let url = components.url,
-           let (data, response) = try? await URLSession.shared.data(from: url),
+           let (data, response) = try? await lrclibData(url),
            (response as? HTTPURLResponse)?.statusCode == 200,
            let decoded = try? JSONDecoder().decode(LRCLIBResponse.self, from: data),
            let synced = decoded.syncedLyrics, !synced.isEmpty {
@@ -494,12 +671,14 @@ enum APIService {
 
         // 精确匹配 404 / 无同步歌词：走搜索，按时长差最小选一条
         var searchComponents = URLComponents(string: "https://lrclib.net/api/search")!
-        searchComponents.queryItems = [
-            URLQueryItem(name: "track_name", value: title),
-            URLQueryItem(name: "artist_name", value: artist)
-        ]
+        searchComponents.queryItems = artist.isEmpty
+            ? [URLQueryItem(name: "q", value: title)]
+            : [
+                URLQueryItem(name: "track_name", value: title),
+                URLQueryItem(name: "artist_name", value: artist)
+            ]
         guard let searchURL = searchComponents.url,
-              let (data, response) = try? await URLSession.shared.data(from: searchURL),
+              let (data, response) = try? await lrclibData(searchURL),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let results = try? JSONDecoder().decode([LRCLIBResponse].self, from: data) else {
             return []

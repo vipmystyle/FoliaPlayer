@@ -17,6 +17,9 @@ final class PlayerManager: NSObject, ObservableObject {
     @Published var lyrics: [LyricLine] = [] {
         didSet { updateLyricIndex() }
     }
+    /// 歌词是否正在匹配中：播放页据此区分「正在匹配歌词…」与
+    /// 「确实暂无同步歌词」，不再空白/假转圈。
+    @Published private(set) var isLoadingLyrics: Bool = false
     /// 当前高亮歌词行（-1 = 前奏/无歌词/试听不做同步）。
     /// 缓存为存储属性：由 0.05 秒采样二分查找更新，仅变化时赋值，
     /// 避免旧计算属性在每次 View 求值时线性扫描并反复触发刷新。
@@ -410,6 +413,7 @@ final class PlayerManager: NSObject, ObservableObject {
         isPlaying = false
         currentIndex = -1
         lyrics = []
+        isLoadingLyrics = false
         preciseTime = 0
         currentTime = 0
         duration = 0
@@ -532,6 +536,7 @@ final class PlayerManager: NSObject, ObservableObject {
         // 先清旧歌词/进度，避免解析/匹配期间还显示上一首的歌词与时间
         lyricsTask?.cancel()
         lyrics = []
+        isLoadingLyrics = false
         preciseTime = 0
         currentTime = 0
         duration = track.duration ?? 0
@@ -1198,6 +1203,7 @@ final class PlayerManager: NSObject, ObservableObject {
 
     private func loadLyrics(for track: Track) {
         lyrics = []
+        isLoadingLyrics = true
         lyricsTask?.cancel()
         // 本地文件内嵌 SYLT 逐字歌词优先（逐字时间轴优于行级 .lrc）；
         // 无 SYLT 或解析不出逐字行时保持原有 .lrc / 网络逻辑不变。
@@ -1205,6 +1211,7 @@ final class PlayerManager: NSObject, ObservableObject {
             let lines = EmbeddedLyricsParser.syltLines(fileURL: url)
             if !lines.isEmpty {
                 lyrics = lines
+                isLoadingLyrics = false
                 return
             }
         }
@@ -1213,6 +1220,7 @@ final class PlayerManager: NSObject, ObservableObject {
             let lines = LyricsParser.parse(text)
             if !lines.isEmpty {
                 lyrics = lines
+                isLoadingLyrics = false
                 return
             }
             // 本地 .lrc 解析为空（编码/格式问题）：继续走网络兜底，不直接放弃
@@ -1223,6 +1231,7 @@ final class PlayerManager: NSObject, ObservableObject {
             await MainActor.run {
                 guard let self = self, self.currentTrack?.id == track.id else { return }
                 self.lyrics = lines
+                self.isLoadingLyrics = false
             }
         }
     }
