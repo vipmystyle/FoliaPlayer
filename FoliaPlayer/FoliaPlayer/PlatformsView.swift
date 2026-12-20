@@ -55,7 +55,10 @@ struct PlatformsView: View {
                     NavigationLink(destination: WikimediaView()) {
                         platformRow(.wikimedia, status: "免费全曲")
                     }
-                    Text("4 个内置免费音源均为创作者以 CC 等自由授权发布的作品，逐曲标注署名与授权，长按歌曲可看详情并跳源站。「在线」页聚合搜索默认同时搜这些音源、5sing 与你的自定义音源。")
+                    NavigationLink(destination: RadioView()) {
+                        platformRow(.radio, status: "免费直播")
+                    }
+                    Text("内置免费音源均为创作者以 CC 等自由授权发布的作品（电台为公开直播流），逐曲标注署名与授权，长按歌曲可看详情并跳源站。「在线」页聚合搜索默认同时搜这些音源、5sing 与你的自定义音源。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

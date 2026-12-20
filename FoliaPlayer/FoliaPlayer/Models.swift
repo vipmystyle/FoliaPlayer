@@ -26,6 +26,9 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     /// 署名 / 授权说明（免费音源逐曲标注，如「CC BY 4.0 · 作者 xxx」；
     /// 自定义音源标注来源名称）。放在最后带默认值，不破坏现有构造点。
     var attribution: String? = nil
+    /// 是否为直播流（Radio Browser 电台）：无总时长、不可拖进度，
+    /// 歌词只能按电台当前曲目近似匹配、不做逐字同步高亮。
+    var isLiveStream: Bool = false
 
     // 自定义解码（见文件下方 extension）：旧版本保存的 JSON 没有
     // isPreview 键，合成 Decodable 即使属性有默认值也会因缺键抛错，
@@ -33,7 +36,7 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     enum CodingKeys: String, CodingKey {
         case id, title, artist, album, artworkURL, artworkFileName
         case streamURL, localFileName, lyricsFileName, duration
-        case source, externalURL, resolveKey, isPreview, attribution
+        case source, externalURL, resolveKey, isPreview, attribution, isLiveStream
     }
 
     var sourceLabel: String {
@@ -62,6 +65,7 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
         case "archive": return "Archive 免费"
         case "ccmixter": return "ccMixter 免费"
         case "wikimedia": return "Wikimedia 免费"
+        case "radio": return "网络电台直播"
         default:
             if source.hasPrefix("custom") { return "自定义音源" }
             return "本地"
@@ -110,6 +114,7 @@ extension Track {
         // 旧数据无此键时按全曲处理
         isPreview = try container.decodeIfPresent(Bool.self, forKey: .isPreview) ?? false
         attribution = try container.decodeIfPresent(String.self, forKey: .attribution)
+        isLiveStream = try container.decodeIfPresent(Bool.self, forKey: .isLiveStream) ?? false
     }
 }
 

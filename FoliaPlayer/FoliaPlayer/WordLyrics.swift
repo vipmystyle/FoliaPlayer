@@ -384,3 +384,129 @@ enum KugouKRCDecoder {
         }
     }
 }
+
+/// AMLL TTML 逐字歌词解析器（amll-ttml-db 社区库）。
+/// 形状：<p begin="00:29.231" end="00:32.723"><span begin=.. end=..>故</span>…</p>，
+/// 译文 span 带 ttm:role="x-translation"（整行译文，不进逐字）。
+/// 用正则解析而非 XMLParser：TTML 带多命名空间且 span 可嵌套
+/// （背景和声 x-bg），正则按 p 切行、按 span 取字足够且容错。
+enum TTMLLyricsParser {
+
+    private static let paragraphRegex = try? NSRegularExpression(
+        pattern: "<p\\b([^>]*)>(.*?)</p>",
+        options: [.dotMatchesLineSeparators])
+    private static let spanRegex = try? NSRegularExpression(
+        pattern: "<span\\b([^>]*)>([^<]*)</span>")
+    private static let beginRegex = try? NSRegularExpression(
+        pattern: "begin=\"([^\"]+)\"")
+    private static let endRegex = try? NSRegularExpression(
+        pattern: "end=\"([^\"]+)\"")
+
+    static func parse(_ text: String) -> [LyricLine] {
+        guard let paragraphRegex = paragraphRegex,
+              let spanRegex = spanRegex else { return [] }
+        let nsText = text as NSString
+        var lines: [LyricLine] = []
+        for match in paragraphRegex.matches(
+            in: text, range: NSRange(location: 0, length: nsText.length)) {
+            guard match.numberOfRanges >= 3 else { continue }
+            let attrs = nsText.substring(with: match.range(at: 1))
+            let body = nsText.substring(with: match.range(at: 2))
+            guard let lineStart = timeAttribute(attrs, regex: beginRegex) else {
+                continue
+            }
+            let lineEnd = timeAttribute(attrs, regex: endRegex)
+            var words: [LyricWord] = []
+            var translation: String? = nil
+            let nsBody = body as NSString
+            for span in spanRegex.matches(
+                in: body, range: NSRange(location: 0, length: nsBody.length)) {
+                guard span.numberOfRanges >= 3 else { continue }
+                let spanAttrs = nsBody.substring(with: span.range(at: 1))
+                let spanText = decodeEntities(
+                    nsBody.substring(with: span.range(at: 2)))
+                if spanAttrs.contains("x-translation") {
+                    let trimmed = spanText.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { translation = trimmed }
+                    continue
+                }
+                if spanAttrs.contains("x-roman") { continue }
+                guard !spanText.isEmpty,
+                      let start = timeAttribute(spanAttrs, regex: beginRegex)
+                else { continue }
+                let end = timeAttribute(spanAttrs, regex: endRegex)
+                    ?? lineEnd ?? (start + 0.3)
+                words.append(LyricWord(text: spanText, start: start,
+                                       end: max(end, start)))
+            }
+            words.sort { $0.start < $1.start }
+            let joined = words.map { $0.text }.joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if joined.isEmpty {
+                // 无逐字 span 的行：剥标签取整行文本降级行级
+                let plain = stripTags(body).trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                if plain.isEmpty { continue }
+                lines.append(LyricLine(time: lineStart, text: plain,
+                                       endTime: lineEnd,
+                                       translation: translation))
+            } else {
+                lines.append(LyricLine(time: lineStart, text: joined,
+                                       endTime: lineEnd, words: words,
+                                       translation: translation))
+            }
+        }
+        var result: [LyricLine] = []
+        for line in lines.sorted(by: { $0.time < $1.time }) {
+            if line.text == "♪", result.last?.text == "♪" { continue }
+            result.append(line)
+        }
+        return result
+    }
+
+    private static func timeAttribute(_ attrs: String,
+                                      regex: NSRegularExpression?) -> Double? {
+        guard let regex = regex else { return nil }
+        let nsAttrs = attrs as NSString
+        guard let match = regex.firstMatch(
+            in: attrs, range: NSRange(location: 0, length: nsAttrs.length)),
+              match.numberOfRanges >= 2 else { return nil }
+        return parseClock(nsAttrs.substring(with: match.range(at: 1)))
+    }
+
+    /// TTML 时钟："00:29.231" / "04:25.541" / "1:02:03.5" / "29.231s"。
+    private static func parseClock(_ raw: String) -> Double? {
+        var text = raw.trimmingCharacters(in: .whitespaces)
+        if text.hasSuffix("s") { text = String(text.dropLast()) }
+        let parts = text.split(separator: ":").map(String.init)
+        var total = 0.0
+        for part in parts {
+            guard let value = Double(part), value.isFinite, value >= 0 else {
+                return nil
+            }
+            total = total * 60 + value
+        }
+        guard total.isFinite, total <= 86_400 else { return nil }
+        return total
+    }
+
+    private static func stripTags(_ text: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "<[^>]+>") else {
+            return decodeEntities(text)
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        return decodeEntities(regex.stringByReplacingMatches(
+            in: text, range: range, withTemplate: ""))
+    }
+
+    private static func decodeEntities(_ text: String) -> String {
+        var result = text
+        for (entity, value) in [("&amp;", "&"), ("&lt;", "<"),
+                                ("&gt;", ">"), ("&quot;", "\""),
+                                ("&apos;", "'"), ("&#39;", "'")] {
+            result = result.replacingOccurrences(of: entity, with: value)
+        }
+        return result
+    }
+}

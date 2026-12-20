@@ -61,7 +61,7 @@ struct SearchView: View {
             AggregateSource(id: "openverse", name: "Openverse 免费音乐") { term in
                 try await OpenverseService.search(keyword: term, page: 1).tracks
             },
-            AggregateSource(id: "archive", name: "Internet Archive 厂牌专辑") { term in
+            AggregateSource(id: "archive", name: "Internet Archive 免费专辑") { term in
                 try await ArchiveService.aggregateTracks(keyword: term)
             },
             AggregateSource(id: "ccmixter", name: "ccMixter 免费音乐") { term in
@@ -69,6 +69,9 @@ struct SearchView: View {
             },
             AggregateSource(id: "wikimedia", name: "Wikimedia Commons 免费音乐") { term in
                 try await WikimediaService.search(keyword: term, page: 1).tracks
+            },
+            AggregateSource(id: "radio", name: "网络电台直播") { term in
+                try await RadioBrowserService.search(keyword: term)
             },
             AggregateSource(id: "fivesing", name: "5sing 原创音乐") { term in
                 try await FiveSingService.searchSongs(keyword: term, page: 1).tracks

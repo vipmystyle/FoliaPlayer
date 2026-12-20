@@ -12,7 +12,7 @@ import Foundation
 // 不收集个人信息、不经第三方中转；接口失败如实抛错由 UI 提示。
 
 enum FreeSourceHTTP {
-    static let userAgent = "FoliaPlayer/1.6 (iOS free music player)"
+    static let userAgent = "FoliaPlayer/1.7.0 (iOS free music player)"
 
     static func getJSON(_ url: URL, headers: [String: String] = [:]) async throws -> Any {
         var request = URLRequest(url: url)
@@ -148,18 +148,55 @@ struct ArchiveAlbum: Identifiable, Equatable {
     var title: String
     var creator: String
     var licenseURL: String?
+    /// 所属白名单集合（netlabels/georgeblood/78rpm/audio_music），
+    /// 决定授权标注口径；旧构造点默认 netlabels。
+    var collection: String = "netlabels"
     var artworkURL: String { "https://archive.org/services/img/\(id)" }
     var detailURL: String { "https://archive.org/details/\(id)" }
 }
 
 enum ArchiveService {
+    /// 白名单集合（v1.7.0 扩展）：独立厂牌、George Blood 78 转
+    /// 数字化、78rpm、audio_music。除 georgeblood（整集为公版年代
+    /// 78 转录音数字化、无逐条 licenseurl）外，一律要求 licenseurl
+    /// 明确授权才收，杜绝无过滤全量接入用户上传的版权内容。
+    struct CollectionOption: Identifiable {
+        var id: String
+        var name: String
+    }
+    static let collections: [CollectionOption] = [
+        CollectionOption(id: "netlabels", name: "独立厂牌"),
+        CollectionOption(id: "georgeblood", name: "78转老歌"),
+        CollectionOption(id: "78rpm", name: "78转唱片"),
+        CollectionOption(id: "audio_music", name: "授权音乐")
+    ]
+
+    static func collectionName(_ id: String) -> String {
+        collections.first { $0.id == id }?.name ?? "Internet Archive"
+    }
+
+    private static func licenseClause(collection: String) -> String {
+        collection == "georgeblood" ? "" : " AND licenseurl:*"
+    }
+
     /// 搜索专辑（两级结构：专辑 → 曲目）。page 从 1 开始，每页 20 张。
-    static func searchAlbums(keyword: String, page: Int)
+    /// collection 为白名单集合 id；传 "all" 跨全部白名单集合搜（聚合用）。
+    static func searchAlbums(keyword: String, page: Int,
+                             collection: String = "netlabels")
         async throws -> (albums: [ArchiveAlbum], hasMore: Bool) {
         let term = keyword.trimmingCharacters(in: .whitespaces)
+        let collectionClause: String
+        if collection == "all" {
+            let ids = collections.map { "collection:\($0.id)" }
+                .joined(separator: " OR ")
+            collectionClause = "(\(ids)) AND (licenseurl:* OR collection:georgeblood)"
+        } else {
+            collectionClause = "collection:\(collection)"
+                + licenseClause(collection: collection)
+        }
         let query = term.isEmpty
-            ? "mediatype:audio AND collection:netlabels AND licenseurl:*"
-            : "(\(term)) AND mediatype:audio AND collection:netlabels AND licenseurl:*"
+            ? "mediatype:audio AND \(collectionClause)"
+            : "(\(term)) AND mediatype:audio AND \(collectionClause)"
         var components = URLComponents(string: "https://archive.org/advancedsearch.php")!
         components.queryItems = [
             URLQueryItem(name: "q", value: query),
@@ -167,6 +204,7 @@ enum ArchiveService {
             URLQueryItem(name: "fl[]", value: "title"),
             URLQueryItem(name: "fl[]", value: "creator"),
             URLQueryItem(name: "fl[]", value: "licenseurl"),
+            URLQueryItem(name: "fl[]", value: "collection"),
             URLQueryItem(name: "rows", value: "20"),
             URLQueryItem(name: "page", value: String(max(1, page))),
             URLQueryItem(name: "output", value: "json")
@@ -197,12 +235,23 @@ enum ArchiveService {
             } else {
                 creator = "未知厂牌/艺人"
             }
+            // 所属集合：优先用请求集合，跨集合搜时从 doc.collection
+            // 里挑第一个白名单集合，用于授权标注口径。
+            var albumCollection = collection == "all" ? "netlabels" : collection
+            if collection == "all",
+               let docCollections = doc["collection"] as? [Any] {
+                let names = docCollections.compactMap { JSONHelper.string($0) }
+                if let hit = collections.first(where: { names.contains($0.id) }) {
+                    albumCollection = hit.id
+                }
+            }
             return ArchiveAlbum(
                 id: identifier,
                 title: FreeSourceHTTP.stripHTML(
                     JSONHelper.string(doc["title"]) ?? identifier),
                 creator: FreeSourceHTTP.stripHTML(creator.isEmpty ? "未知厂牌/艺人" : creator),
-                licenseURL: JSONHelper.string(doc["licenseurl"])
+                licenseURL: JSONHelper.string(doc["licenseurl"]),
+                collection: albumCollection
             )
         }
         let numFound = JSONHelper.int(response["numFound"]) ?? albums.count
@@ -226,7 +275,9 @@ enum ArchiveService {
         let creator = FreeSourceHTTP.stripHTML(
             JSONHelper.string(metadata["creator"]) ?? album.creator)
         let license = JSONHelper.string(metadata["licenseurl"]) ?? album.licenseURL
-        let attribution = "署名：\(creator) · 授权：\(license ?? "见源站标注") · 来源：Internet Archive Netlabels"
+        let licenseText = license ?? (album.collection == "georgeblood"
+            ? "公版年代 78 转录音数字化（见源站标注）" : "见源站标注")
+        let attribution = "署名：\(creator) · 授权：\(licenseText) · 来源：Internet Archive（\(collectionName(album.collection))）"
 
         let playableExtensions: Set<String> = ["mp3", "flac", "m4a"]
         var seenNames: Set<String> = []
@@ -272,7 +323,7 @@ enum ArchiveService {
     /// 但全部专辑都加载失败时如实抛错，不伪装成「没找到」；
     /// 只有专辑确实没有可播放文件（emptyResult）才算没结果。
     static func aggregateTracks(keyword: String) async throws -> [Track] {
-        let (albums, _) = try await searchAlbums(keyword: keyword, page: 1)
+        let (albums, _) = try await searchAlbums(keyword: keyword, page: 1, collection: "all")
         var tracks: [Track] = []
         var hardFailures = 0
         for album in albums.prefix(5) {

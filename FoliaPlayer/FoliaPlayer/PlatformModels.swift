@@ -9,7 +9,7 @@ enum PlatformKind: String, CaseIterable, Identifiable {
     case navidrome, jellyfin, fnmusic, audius, local
     case bodian
     case fivesing
-    case openverse, archive, ccmixter, wikimedia
+    case openverse, archive, ccmixter, wikimedia, radio
 
     var id: String { rawValue }
 
@@ -38,6 +38,7 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         case .archive: return "Internet Archive 厂牌专辑"
         case .ccmixter: return "ccMixter 免费音乐"
         case .wikimedia: return "Wikimedia Commons 免费音乐"
+        case .radio: return "网络电台（Radio Browser）"
         }
     }
 
@@ -66,6 +67,7 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         case .archive: return "archivebox"
         case .ccmixter: return "arrow.triangle.2.circlepath.circle"
         case .wikimedia: return "building.columns"
+        case .radio: return "radio"
         }
     }
 
@@ -113,7 +115,9 @@ enum PlatformKind: String, CaseIterable, Identifiable {
         case .openverse:
             return "免费全曲：Jamendo 曲库 CC 授权音乐，逐曲标注署名与授权"
         case .archive:
-            return "免费全曲：独立厂牌（Netlabels）专辑，逐曲标注授权"
+            return "免费全曲：独立厂牌、78 转老唱片等白名单集合，逐曲标注授权"
+        case .radio:
+            return "免费直播：5 万+ 网络电台（含中文台），搜索/分类/收藏，直播不可拖进度"
         case .ccmixter:
             return "免费全曲：CC 授权混音社区，逐曲标注署名与授权"
         case .wikimedia:

@@ -196,49 +196,197 @@ enum APIService {
     /// 时间轴最准），失败回退 LRCLIB。网易优先逐字 YRC、酷狗走
     /// KRC 逐字通道，QQ 保持行级（QRC 解密未做，见下方 QQ 分支注释）。
     static func fetchLyrics(for track: Track) async -> [LyricLine] {
+        // 直播电台无固定时间轴，歌词由电台当前曲目单独近似匹配，
+        // 不走普通流水线（避免把电台名当歌名乱配）。
+        if track.isLiveStream { return [] }
         let key = cacheKey(for: track)
         if let cached = cachedLyrics(forKey: key) {
             return cached
         }
+        if let disk = diskCachedLyrics(forKey: key) {
+            storeLyrics(disk, forKey: key, definitive: false)
+            return disk
+        }
         var lines: [LyricLine] = []
         var definitive = false
-        // 5sing 只有无时间轴的静态歌词（且常为空，如《你是我今生
-        // 最爱的人》dynamicWords 为空）：先跨源匹配带时间轴的
-        // 同步歌词，匹配不到再用 5sing 静态歌词兜底。
-        if track.resolveKey?.hasPrefix("fivesing:") == true,
-           let matched = await fetchMatchedNetEaseLyrics(for: track),
-           !matched.isEmpty {
-            lines = matched
-        } else if let platformResult = await fetchPlatformLyrics(for: track),
-           !platformResult.lines.isEmpty {
+        // 歌词流水线（v1.7.0）：本地内嵌 SYLT 在 PlayerManager 先行；
+        // 这里依次为 已登录平台自家逐字（网易 YRC/酷狗 KRC）
+        // → AMLL TTML DB 逐字（按网易 ID）→ 平台行级
+        // → 网易跨源匹配（先 AMLL 后网易自家）→ LRCLIB（逐字优先）。
+        let platformResult = await fetchPlatformLyrics(for: track)
+        if let platformResult = platformResult,
+           WordLyricsParser.hasWordTiming(platformResult.lines) {
             lines = platformResult.lines
-            definitive = platformResult.definitive
-        } else {
-            // 免费源 / 自定义源 / 聚合搜索的曲目没有平台歌词键，
-            // 以前只回退 LRCLIB：中文歌和标题带杂质的曲目基本匹配不到，
-            // 表现为「搜到的歌没有同步歌词」。现在先按清洗后的
-            // 歌名+歌手去网易公开搜索匹配同名曲目、取其歌词
-            // （公开接口，不绕会员），再回退 LRCLIB。
-            if let matched = await fetchMatchedNetEaseLyrics(for: track),
-               !matched.isEmpty {
-                lines = matched
+            definitive = true
+        } else if let amll = await fetchAMLLLyrics(for: track),
+                  WordLyricsParser.hasWordTiming(amll) {
+            lines = amll
+            definitive = true
+        } else if let platformResult = platformResult,
+                  !platformResult.lines.isEmpty,
+                  track.resolveKey?.hasPrefix("fivesing:") != true {
+            // 平台只有行级（QQ / 网易无 YRC）：先经跨源匹配 ID
+            // 试 AMLL 逐字，拿不到再用平台行级（不乱配、门槛同跨源）
+            if let matchedID = await matchedNetEaseSongID(for: track),
+               let amll = await fetchAMLLLyrics(netEaseID: matchedID),
+               WordLyricsParser.hasWordTiming(amll) {
+                lines = amll
+                definitive = true
             } else {
-                lines = await fetchLRCLIBLyrics(title: track.title, artist: track.artist,
-                                                album: track.album, duration: track.duration)
+                lines = platformResult.lines
+                definitive = platformResult.definitive
             }
-            // 匹配/兜底结果只短 TTL 缓存，不挡之后能拿到的平台逐字歌词。
+        } else {
+            // 免费源 / 自定义源 / 聚合搜索 / 5sing：先按清洗后的
+            // 歌名+歌手匹配网易同名曲目，拿到 ID 后先取 AMLL 逐字，
+            // 再取网易自家歌词，最后 LRCLIB 兜底。
+            if let matchedID = await matchedNetEaseSongID(for: track) {
+                if let amll = await fetchAMLLLyrics(netEaseID: matchedID),
+                   WordLyricsParser.hasWordTiming(amll) {
+                    lines = amll
+                } else if let matched = await fetchNetEaseLyrics(
+                    songID: matchedID)?.lines, !matched.isEmpty {
+                    lines = matched
+                }
+            }
+            if lines.isEmpty {
+                lines = await fetchLRCLIBLyrics(
+                    title: track.title, artist: track.artist,
+                    album: track.album, duration: track.duration)
+            }
+            if lines.isEmpty, let platformResult = platformResult {
+                // 5sing 静态歌词最后兜底（无时间轴也比空白好）
+                lines = platformResult.lines
+            }
             definitive = false
         }
         // 校验：末行时间明显超出曲目时长（>8 秒）说明匹配到了别的版本
         // （如加长版/现场版），整份弃用，避免越播越错位。
-        // 注：只判「超出」，不判「末行离结尾远」——很多歌尾奏长，
-        // 末行歌词离结尾 20 秒以上很正常，不能因此丢弃正确歌词。
         if let duration = track.duration, duration > 0,
            let last = lines.last, last.time > duration + 8 {
             lines = []
         }
         storeLyrics(lines, forKey: key, definitive: definitive)
+        if definitive || WordLyricsParser.hasWordTiming(lines) {
+            diskStoreLyrics(lines, forKey: key)
+        }
         return lines
+    }
+
+    // MARK: AMLL TTML DB（社区逐字歌词库，jsDelivr 静态分发，无 Key）
+
+    /// 按曲目自带网易 ID 取 AMLL 逐字 TTML（仅网易曲目有直接映射；
+    /// QQ 等平台经跨源匹配拿到网易 ID 后走下面重载）。
+    private static func fetchAMLLLyrics(for track: Track) async -> [LyricLine]? {
+        guard let resolveKey = track.resolveKey,
+              resolveKey.hasPrefix("netease:") else { return nil }
+        let songID = String(resolveKey.dropFirst("netease:".count))
+        guard !songID.isEmpty, songID.allSatisfy({ $0.isNumber }) else {
+            return nil
+        }
+        return await fetchAMLLLyrics(netEaseID: songID)
+    }
+
+    private static func fetchAMLLLyrics(netEaseID: String) async -> [LyricLine]? {
+        guard netEaseID.allSatisfy({ $0.isNumber }), !netEaseID.isEmpty else {
+            return nil
+        }
+        // jsDelivr 镜像优先，失败回退 GitHub raw；404 表示库中无此歌，静默跳过
+        let bases = [
+            "https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/ncm-lyrics/",
+            "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/"
+        ]
+        for base in bases {
+            guard let url = URL(string: base + netEaseID + ".ttml") else {
+                continue
+            }
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 12
+            request.setValue("FoliaPlayer/1.7.0 (personal music player)",
+                             forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await URLSession.shared.data(
+                    for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  data.count <= 2 * 1024 * 1024,
+                  let text = String(data: data, encoding: .utf8) else {
+                continue
+            }
+            let lines = TTMLLyricsParser.parse(text)
+            if !lines.isEmpty { return lines }
+        }
+        return nil
+    }
+
+    // MARK: 歌词磁盘缓存（LRCLIB/跨源结果跨启动复用，减请求、防限流）
+
+    private struct CachedLyricWord: Codable {
+        var text: String
+        var start: Double
+        var end: Double
+    }
+    private struct CachedLyricLine: Codable {
+        var time: Double
+        var text: String
+        var endTime: Double?
+        var words: [CachedLyricWord]
+        var translation: String?
+    }
+    private struct CachedLyricsFile: Codable {
+        var savedAt: Date
+        var lines: [CachedLyricLine]
+    }
+    private static let diskCacheTTL: TimeInterval = 30 * 24 * 3600
+
+    private static func diskCacheURL(forKey key: String) -> URL? {
+        guard let caches = FileManager.default.urls(
+            for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = caches.appendingPathComponent("lyrics-cache",
+                                                isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        // FNV-1a 哈希作文件名（键含歌名等任意字符，不能直接作路径）
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in key.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100000001b3
+        }
+        return dir.appendingPathComponent(String(hash, radix: 16) + ".json")
+    }
+
+    private static func diskCachedLyrics(forKey key: String) -> [LyricLine]? {
+        guard let url = diskCacheURL(forKey: key),
+              let data = try? Data(contentsOf: url),
+              let file = try? JSONDecoder().decode(
+                CachedLyricsFile.self, from: data),
+              Date().timeIntervalSince(file.savedAt) < diskCacheTTL,
+              !file.lines.isEmpty else { return nil }
+        return file.lines.map { line in
+            LyricLine(time: line.time, text: line.text,
+                      endTime: line.endTime,
+                      words: line.words.map {
+                          LyricWord(text: $0.text, start: $0.start, end: $0.end)
+                      },
+                      translation: line.translation)
+        }
+    }
+
+    private static func diskStoreLyrics(_ lines: [LyricLine], forKey key: String) {
+        guard let url = diskCacheURL(forKey: key) else { return }
+        let file = CachedLyricsFile(
+            savedAt: Date(),
+            lines: lines.map { line in
+                CachedLyricLine(
+                    time: line.time, text: line.text, endTime: line.endTime,
+                    words: line.words.map {
+                        CachedLyricWord(text: $0.text, start: $0.start, end: $0.end)
+                    },
+                    translation: line.translation)
+            })
+        if let data = try? JSONEncoder().encode(file) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     /// 旧签名兼容入口（无专辑/时长/平台信息时用）。
@@ -533,10 +681,9 @@ enum APIService {
 
     /// 网易公开搜索（cloudsearch/pc，匿名可达）按歌名+歌手找同名曲目，
     /// 打分选最像的一首（歌名归一化相等/包含、歌手命中、时长接近），
-    /// 达不到门槛宁可无歌词也不给错歌词；命中后复用网易歌词通道
-    /// （逐字 YRC 优先、行级回退）。
-    private static func fetchMatchedNetEaseLyrics(
-        for track: Track) async -> [LyricLine]? {
+    /// 达不到门槛宁可无歌词也不给错歌词；返回命中曲目 ID，调用方先取 AMLL 逐字、再取网易自家歌词。
+    private static func matchedNetEaseSongID(
+        for track: Track) async -> String? {
         let title = cleanedLyricTitle(track.title)
         let artist = cleanedLyricArtist(track.artist)
         guard !title.isEmpty else { return nil }
@@ -614,7 +761,7 @@ enum APIService {
         // 门槛：歌名相等(100) 或包含(60)+歌手命中(50) 起步，
         // 避免把同名不同歌的歌词安到这首上。
         guard let songID = bestID, bestScore >= 100 else { return nil }
-        return await fetchNetEaseLyrics(songID: String(songID))?.lines
+        return String(songID)
     }
 
     /// GET 并解析为 JSON 字典；失败返回 nil（歌词通道一律静默回退）。
@@ -642,13 +789,121 @@ enum APIService {
         var syncedLyrics: String?
         var plainLyrics: String?
         var duration: Double?
+        /// 是否带逐字同步（lyricsfile YAML 内含 words 时间轴）
+        var hasWordSync: Bool?
+        var lyricsfile: String?
+    }
+
+    /// LRCLIB lyricsfile（YAML）逐字解析：只取 lines 段的
+    /// text/start_ms/end_ms 与 words 的 text/start_ms（词尾取下一词
+    /// 起始或行尾）。手写行解析，不引 YAML 库；形状不符返回空，
+    /// 调用方回退 syncedLyrics 行级。
+    private static func parseLRCLIBWordLyrics(_ yaml: String) -> [LyricLine] {
+        var lines: [LyricLine] = []
+        var inLines = false
+        var currentText: String? = nil
+        var currentStartMs: Double? = nil
+        var currentEndMs: Double? = nil
+        var currentWords: [(text: String, startMs: Double)] = []
+        var pendingWordText: String? = nil
+
+        func flush() {
+            guard let text = currentText, let startMs = currentStartMs else {
+                return
+            }
+            let lineEnd = (currentEndMs ?? startMs) / 1000.0
+            var words: [LyricWord] = []
+            for (index, word) in currentWords.enumerated() {
+                let start = word.startMs / 1000.0
+                let end = index + 1 < currentWords.count
+                    ? currentWords[index + 1].startMs / 1000.0
+                    : max(lineEnd, start)
+                if !word.text.isEmpty {
+                    words.append(LyricWord(text: word.text, start: start,
+                                           end: max(end, start)))
+                }
+            }
+            let display = text.trimmingCharacters(in: .whitespaces)
+            lines.append(LyricLine(
+                time: startMs / 1000.0,
+                text: display.isEmpty ? "♪" : display,
+                endTime: currentEndMs.map { $0 / 1000.0 },
+                words: display.isEmpty ? [] : words))
+        }
+
+        for rawLine in yaml.components(separatedBy: .newlines) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed == "lines:" { inLines = true; continue }
+            guard inLines else { continue }
+            if trimmed.hasPrefix("- text:") {
+                // 词条目缩进更深：以原始行前导空格数区分行/词
+                let indent = rawLine.prefix(while: { $0 == " " }).count
+                let value = yamlScalar(String(trimmed.dropFirst("- text:".count)))
+                if indent == 0 {
+                    flush()
+                    currentText = value
+                    currentStartMs = nil
+                    currentEndMs = nil
+                    currentWords = []
+                    pendingWordText = nil
+                } else {
+                    pendingWordText = value
+                }
+            } else if trimmed.hasPrefix("start_ms:") {
+                let value = Double(trimmed.dropFirst("start_ms:".count)
+                    .trimmingCharacters(in: .whitespaces))
+                if let pending = pendingWordText, let value = value {
+                    currentWords.append((text: pending, startMs: value))
+                    pendingWordText = nil
+                } else if currentStartMs == nil {
+                    currentStartMs = value
+                }
+            } else if trimmed.hasPrefix("end_ms:"), currentEndMs == nil,
+                      pendingWordText == nil, currentWords.isEmpty {
+                currentEndMs = Double(trimmed.dropFirst("end_ms:".count)
+                    .trimmingCharacters(in: .whitespaces))
+            }
+        }
+        flush()
+        var result: [LyricLine] = []
+        for line in lines.sorted(by: { $0.time < $1.time }) {
+            if line.text == "♪", result.last?.text == "♪" { continue }
+            result.append(line)
+        }
+        return WordLyricsParser.hasWordTiming(result) ? result : []
+    }
+
+    /// YAML 标量去引号（单引号内 '' 转义、双引号简单处理）。
+    private static func yamlScalar(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespaces)
+        if value.count >= 2, value.hasPrefix("'"), value.hasSuffix("'") {
+            value = String(value.dropFirst().dropLast())
+                .replacingOccurrences(of: "''", with: "'")
+        } else if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+            value = String(value.dropFirst().dropLast())
+        }
+        return value
+    }
+
+    /// LRCLIB 单条结果转歌词行：逐字优先（hasWordSync + lyricsfile），
+    /// 其次逐行 syncedLyrics。
+    private static func lrclibLines(_ item: LRCLIBResponse) -> [LyricLine] {
+        if item.hasWordSync == true, let file = item.lyricsfile,
+           !file.isEmpty {
+            let wordLines = parseLRCLIBWordLyrics(file)
+            if !wordLines.isEmpty { return wordLines }
+        }
+        if let synced = item.syncedLyrics, !synced.isEmpty {
+            return LyricsParser.parse(synced)
+        }
+        return []
     }
 
     /// LRCLIB 要求带可识别的 User-Agent，统一走这里。
     private static func lrclibData(_ url: URL) async throws -> (Data, URLResponse) {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        request.setValue("FoliaPlayer/1.6.2 (personal music player)",
+        request.setValue("FoliaPlayer/1.7.0 (personal music player; https://github.com/vipmystyle/FoliaPlayer)",
                          forHTTPHeaderField: "User-Agent")
         return try await URLSession.shared.data(for: request)
     }
@@ -675,10 +930,19 @@ enum APIService {
         if let url = components.url,
            let (data, response) = try? await lrclibData(url),
            (response as? HTTPURLResponse)?.statusCode == 200,
-           let decoded = try? JSONDecoder().decode(LRCLIBResponse.self, from: data),
-           let synced = decoded.syncedLyrics, !synced.isEmpty {
-            let lines = LyricsParser.parse(synced)
-            if !lines.isEmpty { return lines }
+           let decoded = try? JSONDecoder().decode(LRCLIBResponse.self, from: data) {
+            // 时长 ±2 秒校验：差太多说明是别的版本，宁可走搜索再挑
+            let durationOK: Bool
+            if let duration = duration, duration > 0,
+               let itemDuration = decoded.duration, itemDuration > 0 {
+                durationOK = abs(itemDuration - duration) <= 2
+            } else {
+                durationOK = true
+            }
+            if durationOK {
+                let lines = lrclibLines(decoded)
+                if !lines.isEmpty { return lines }
+            }
         }
 
         // 精确匹配 404 / 无同步歌词：走搜索，按时长差最小选一条
@@ -695,18 +959,44 @@ enum APIService {
               let results = try? JSONDecoder().decode([LRCLIBResponse].self, from: data) else {
             return []
         }
-        let candidates = results.filter { !($0.syncedLyrics ?? "").isEmpty }
-        guard !candidates.isEmpty else { return [] }
-        let best: LRCLIBResponse
-        if let duration = duration, duration > 0 {
-            best = candidates.min(by: {
-                abs(($0.duration ?? 0) - duration) < abs(($1.duration ?? 0) - duration)
-            }) ?? candidates[0]
-        } else {
-            best = candidates[0]
+        var candidates = results.filter {
+            !($0.syncedLyrics ?? "").isEmpty
+                || ($0.hasWordSync == true && !($0.lyricsfile ?? "").isEmpty)
         }
-        guard let synced = best.syncedLyrics else { return [] }
-        return LyricsParser.parse(synced)
+        guard !candidates.isEmpty else { return [] }
+        if let duration = duration, duration > 0 {
+            // 时长 ±2 秒校验防错版；全被滤掉时放宽到最接近的一条
+            // 且差不超过 8 秒（翻唱/伴奏时长差），再远宁可无歌词。
+            let strict = candidates.filter {
+                abs(($0.duration ?? -999) - duration) <= 2
+            }
+            if !strict.isEmpty {
+                candidates = strict
+            } else if let nearest = candidates.min(by: {
+                abs(($0.duration ?? 0) - duration)
+                    < abs(($1.duration ?? 0) - duration)
+            }), abs((nearest.duration ?? 0) - duration) <= 8 {
+                candidates = [nearest]
+            } else {
+                return []
+            }
+        }
+        // 逐字优先，其次时长最接近
+        let sorted = candidates.sorted { a, b in
+            let aWord = a.hasWordSync == true
+            let bWord = b.hasWordSync == true
+            if aWord != bWord { return aWord }
+            if let duration = duration, duration > 0 {
+                return abs((a.duration ?? 0) - duration)
+                    < abs((b.duration ?? 0) - duration)
+            }
+            return false
+        }
+        for candidate in sorted {
+            let lines = lrclibLines(candidate)
+            if !lines.isEmpty { return lines }
+        }
+        return []
     }
 }
 

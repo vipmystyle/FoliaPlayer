@@ -27,6 +27,8 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 当前实际播放的是否为试听片段（标记或启发式判定），
     /// 试听时关闭同步高亮并在播放页提示。
     @Published private(set) var isPreviewPlayback: Bool = false
+    /// 直播电台当前曲目（ICY 元数据，如「歌手 - 歌名」），拿不到为 nil。
+    @Published private(set) var liveStreamTitle: String? = nil
     /// 歌词偏移（秒，正数提前）。用户手动调整时按 track.id 持久化为每曲覆盖；
     /// 切歌时由 beginPlayback/扶正处加载「每曲覆盖 ?? 全局默认(+0.1)」。
     @Published var lyricOffset: Double = 0.1 {
@@ -71,6 +73,7 @@ final class PlayerManager: NSObject, ObservableObject {
     private var statusTrackID: String? = nil
     private var statusRecordedForItem = false
     private var statusFailureHandledForItem = false
+    private var timedMetadataObservation: NSKeyValueObservation?
     /// 连续播放失败计数，防止整队失效时无限循环跳歌
     private var consecutiveFailureCount = 0
 
@@ -113,7 +116,8 @@ final class PlayerManager: NSObject, ObservableObject {
     /// 试听片段与全曲时间轴对不上，恒为 -1，不做假同步。
     private func updateLyricIndex() {
         var index = -1
-        if !isPreviewPlayback, !lyrics.isEmpty {
+        if !isPreviewPlayback, currentTrack?.isLiveStream != true,
+           !lyrics.isEmpty {
             let t = preciseTime + lyricOffset
             var low = 0
             var high = lyrics.count
@@ -414,6 +418,9 @@ final class PlayerManager: NSObject, ObservableObject {
         currentIndex = -1
         lyrics = []
         isLoadingLyrics = false
+        liveStreamTitle = nil
+        timedMetadataObservation?.invalidate()
+        timedMetadataObservation = nil
         preciseTime = 0
         currentTime = 0
         duration = 0
@@ -727,6 +734,30 @@ final class PlayerManager: NSObject, ObservableObject {
     private func observeItemStatus(item: AVPlayerItem, track: Track) {
         statusObservation?.invalidate()
         statusObservation = nil
+        timedMetadataObservation?.invalidate()
+        timedMetadataObservation = nil
+        liveStreamTitle = nil
+        if track.isLiveStream {
+            // ICY/Shoutcast 当前曲目经 timedMetadata 下发（并非所有台都有）
+            timedMetadataObservation = item.observe(
+                \.timedMetadata, options: [.initial, .new]
+            ) { [weak self, weak item] observedItem, _ in
+                DispatchQueue.main.async {
+                    guard let self = self, let item = item,
+                          observedItem === item,
+                          self.player?.currentItem === item,
+                          self.currentTrack?.id == track.id else { return }
+                    let title = observedItem.timedMetadata?
+                        .first { $0.commonKey == .commonKeyTitle }?
+                        .stringValue?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let title = title, !title.isEmpty,
+                       title != self.liveStreamTitle {
+                        self.handleLiveStreamTitle(title, track: track)
+                    }
+                }
+            }
+        }
         statusTrackID = track.id
         statusRecordedForItem = false
         statusFailureHandledForItem = false
@@ -1065,7 +1096,7 @@ final class PlayerManager: NSObject, ObservableObject {
         // 手动导航作废 FM 待前进令牌
         fmAdvanceToken = nil
         consecutiveFailureCount = 0
-        if currentTime > 3 {
+        if currentTime > 3, currentTrack?.isLiveStream != true {
             seek(to: 0)
             return
         }
@@ -1134,7 +1165,10 @@ final class PlayerManager: NSObject, ObservableObject {
         if fadingToIndex != nil {
             cancelCrossfade()
         }
-        if repeatMode == .one {
+        if repeatMode == .one, currentTrack?.isLiveStream == true {
+            // 直播流结束（断流）单曲循环 = 重新连接同一电台
+            startCurrent()
+        } else if repeatMode == .one {
             seek(to: 0)
             player?.rate = rate
             isPlaying = true
@@ -1147,6 +1181,8 @@ final class PlayerManager: NSObject, ObservableObject {
     }
 
     func seek(to seconds: Double) {
+        // 直播流不可拖进度（电台实时播出，没有可跳的时间轴）
+        guard currentTrack?.isLiveStream != true else { return }
         // 跳转后淡入淡出的时间点已失效，先取消（之后接近结尾可重新淡入）
         if fadingToIndex != nil {
             cancelCrossfade()
@@ -1205,6 +1241,12 @@ final class PlayerManager: NSObject, ObservableObject {
         lyrics = []
         isLoadingLyrics = true
         lyricsTask?.cancel()
+        if track.isLiveStream {
+            // 直播：等 ICY 当前曲目到达后近似匹配歌词（见
+            // handleLiveStreamTitle），在此之前不转圈假装匹配。
+            isLoadingLyrics = false
+            return
+        }
         // 本地文件内嵌 SYLT 逐字歌词优先（逐字时间轴优于行级 .lrc）；
         // 无 SYLT 或解析不出逐字行时保持原有 .lrc / 网络逻辑不变。
         if let url = track.playbackURL, track.localFileName != nil {
@@ -1230,6 +1272,38 @@ final class PlayerManager: NSObject, ObservableObject {
             if Task.isCancelled { return }
             await MainActor.run {
                 guard let self = self, self.currentTrack?.id == track.id else { return }
+                self.lyrics = lines
+                self.isLoadingLyrics = false
+            }
+        }
+    }
+
+    /// 电台当前曲目变化：显示标题并尝试 LRCLIB 近似匹配歌词。
+    /// 直播时间轴未知，歌词只展示不做同步高亮（updateLyricIndex
+    /// 对直播恒为 -1）；匹配不到就如实无歌词，不强求。
+    private func handleLiveStreamTitle(_ title: String, track: Track) {
+        liveStreamTitle = title
+        updateNowPlaying()
+        // 常见格式「歌手 - 歌名」，拆不开就整串当歌名
+        var artist = ""
+        var song = title
+        if let dash = title.range(of: " - ") {
+            artist = String(title[..<dash.lowerBound])
+            song = String(title[dash.upperBound...])
+        }
+        song = song.trimmingCharacters(in: .whitespaces)
+        artist = artist.trimmingCharacters(in: .whitespaces)
+        guard !song.isEmpty else { return }
+        isLoadingLyrics = true
+        lyricsTask?.cancel()
+        lyricsTask = Task { [weak self] in
+            let lines = await APIService.fetchLyrics(title: song,
+                                                     artist: artist)
+            if Task.isCancelled { return }
+            await MainActor.run {
+                guard let self = self,
+                      self.currentTrack?.id == track.id,
+                      self.liveStreamTitle == title else { return }
                 self.lyrics = lines
                 self.isLoadingLyrics = false
             }
@@ -1272,8 +1346,10 @@ final class PlayerManager: NSObject, ObservableObject {
     private func updateNowPlaying() {
         guard let track = currentTrack else { return }
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyTitle: track.isLiveStream
+                ? (liveStreamTitle ?? track.title) : track.title,
+            MPMediaItemPropertyArtist: track.isLiveStream
+                ? track.title : track.artist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(rate) : 0.0
         ]

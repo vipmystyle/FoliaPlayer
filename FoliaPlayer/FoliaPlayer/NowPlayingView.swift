@@ -265,12 +265,14 @@ struct NowPlayingView: View {
     private func titleBlock(track: Track) -> some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(track.title)
+                Text(track.isLiveStream
+                     ? (player.liveStreamTitle ?? track.title) : track.title)
                     .font(.title2).bold()
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                Text(track.artist)
+                Text(track.isLiveStream
+                     ? "🔴 直播 · \(track.title)" : track.artist)
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.75))
                     .lineLimit(1)
@@ -387,19 +389,24 @@ struct NowPlayingView: View {
         }
     }
 
-    /// 已唱字全白、未唱字半透明、当前字按进度渐变。
+    /// 逐字三态着色（参考原版 Folia folia-major 的 GlowWord
+    /// waiting/active/passed 思路与参数，AGPL-3.0，适配为 Swift 实现）：
+    /// 已唱全白、未唱低透明、当前字提前 80ms 进入 active 并以
+    /// smoothstep 曲线渐亮，带轻微辉光感（整行 shadow 见滚动歌词）。
     private func wordColoredText(line: LyricLine, at time: Double,
                                  unsungOpacity: Double) -> Text {
         var result = Text("")
         for word in line.words {
             let opacity: Double
+            let lookahead = 0.08
             if time >= word.end {
                 opacity = 1
-            } else if time <= word.start {
+            } else if time <= word.start - lookahead {
                 opacity = unsungOpacity
             } else {
-                let span = max(word.end - word.start, 0.01)
-                let progress = min(1, max(0, (time - word.start) / span))
+                let span = max(word.end - (word.start - lookahead), 0.01)
+                let raw = min(1, max(0, (time - (word.start - lookahead)) / span))
+                let progress = raw * raw * (3 - 2 * raw)
                 opacity = unsungOpacity + (1 - unsungOpacity) * progress
             }
             result = result + Text(word.text).foregroundColor(.white.opacity(opacity))
@@ -409,6 +416,18 @@ struct NowPlayingView: View {
 
     private var lyricsArea: some View {
         VStack(spacing: 8) {
+            if player.currentTrack?.isLiveStream == true {
+                Text(player.liveStreamTitle == nil
+                     ? "直播电台，等待当前曲目信息…"
+                     : "直播歌词近似匹配，不做逐字同步")
+                    .font(.caption)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .foregroundColor(.white.opacity(0.85))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.red.opacity(0.45)))
+            }
             if player.isPreviewPlayback {
                 // 试听片段从中段截取，与全曲歌词对不上，明确提示且不做假同步
                 Text("试听片段，歌词无法同步对齐")
@@ -507,7 +526,19 @@ struct NowPlayingView: View {
                                 }
                                 .font(.system(size: isCurrent ? 30 : 21,
                                               weight: isCurrent ? .bold : .regular))
-                                .foregroundColor(isCurrent ? .white : .white.opacity(0.45))
+                                .foregroundColor(.white.opacity(
+                                    isCurrent ? 1
+                                        : max(0.22, 0.5 - Double(abs(index - currentIndex)) * 0.07)))
+                                // Folia 式景深：离当前行越远越模糊/越小，
+                                // 当前行带辉光；参数参考 folia-major（AGPL-3.0）
+                                .blur(radius: {
+                                    let distance = abs(index - currentIndex)
+                                    return (isCurrent || distance > 4)
+                                        ? 0 : Double(distance) * 0.55
+                                }())
+                                .shadow(color: isCurrent
+                                        ? Color.pink.opacity(0.55) : .clear,
+                                        radius: isCurrent ? 12 : 0)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 if isCurrent, let translation = line.translation,
                                    !translation.isEmpty {
@@ -522,14 +553,17 @@ struct NowPlayingView: View {
                                 RoundedRectangle(cornerRadius: 10)
                                     .fill(karaoke && isCurrent ? Color.pink.opacity(0.55) : Color.clear)
                             )
-                            .scaleEffect(isCurrent ? 1.0 : 1.0, anchor: .leading)
-                            .animation(.easeInOut(duration: 0.25), value: currentIndex)
+                            .scaleEffect(isCurrent ? 1.0 : 0.97, anchor: .leading)
+                            .animation(.spring(response: 0.45,
+                                               dampingFraction: 0.85),
+                                       value: currentIndex)
                             // 固定最小行高：当前行字号变大时不撑高整列、防跳变
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .id(index)
                             .onTapGesture {
                                 // 试听片段与全曲时间轴不对齐，点行跳转无意义
-                                if !player.isPreviewPlayback {
+                                if !player.isPreviewPlayback,
+                                   player.currentTrack?.isLiveStream != true {
                                     player.seek(to: max(0, line.time - player.lyricOffset))
                                 }
                             }
@@ -618,6 +652,19 @@ struct NowPlayingView: View {
 
     private func controls(compact: Bool = false) -> some View {
         VStack(spacing: compact ? 8 : 12) {
+            if player.currentTrack?.isLiveStream == true {
+                HStack(spacing: 8) {
+                    Text("🔴 LIVE 直播")
+                        .font(.caption).bold()
+                        .foregroundColor(.red)
+                    Text("已收听 \(formatTime(player.currentTime)) · 直播不可拖进度")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.75))
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .frame(height: 28)
+            } else {
             VStack(spacing: 4) {
                 Slider(
                     value: Binding(
@@ -642,6 +689,7 @@ struct NowPlayingView: View {
                 }
                 .font(.caption)
                 .foregroundColor(.white.opacity(0.75))
+            }
             }
 
             HStack(spacing: compact ? 20 : 24) {

@@ -290,10 +290,18 @@ struct ArchiveView: View {
     @State private var errorText: String?
     @State private var hasSearched = false
     @State private var searchGeneration = 0
+    @State private var collection = "netlabels"
 
     var body: some View {
         List {
             Section {
+                Picker("集合", selection: $collection) {
+                    ForEach(ArchiveService.collections, id: \.id) { item in
+                        Text(item.name).tag(item.id)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: collection) { _ in search() }
                 HStack {
                     TextField("搜索专辑 / 艺人（可留空看最新）", text: $query)
                         .autocapitalization(.none)
@@ -303,7 +311,7 @@ struct ArchiveView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(isLoading)
                 }
-                Text("Internet Archive 独立厂牌（Netlabels）专辑，CC 授权、免费全曲、无需登录。点专辑看曲目，每首歌标注署名与授权。")
+                Text("Internet Archive 白名单集合：独立厂牌、78 转老唱片、授权音乐库，免费全曲、无需登录，只收明确授权/公版。点专辑看曲目，每首歌标注署名与授权。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -406,7 +414,7 @@ struct ArchiveView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("Internet Archive 厂牌专辑")
+        .navigationTitle("Internet Archive 免费专辑")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if !hasSearched && !isLoading {
@@ -428,7 +436,7 @@ struct ArchiveView: View {
         Task {
             do {
                 let found = try await ArchiveService.searchAlbums(
-                    keyword: term, page: 1)
+                    keyword: term, page: 1, collection: collection)
                 await MainActor.run {
                     guard generation == searchGeneration else { return }
                     albums = found.albums
@@ -457,7 +465,7 @@ struct ArchiveView: View {
         Task {
             do {
                 let found = try await ArchiveService.searchAlbums(
-                    keyword: term, page: nextPage)
+                    keyword: term, page: nextPage, collection: collection)
                 await MainActor.run {
                     isLoadingMore = false
                     guard generation == searchGeneration else { return }
@@ -488,7 +496,7 @@ struct ArchiveAlbumView: View {
     var body: some View {
         AsyncTrackListView(
             title: album.title,
-            headerText: "艺人/厂牌：\(album.creator)\(album.licenseURL.map { "\n授权：\($0)" } ?? "")\n来源：Internet Archive Netlabels（CC 授权免费专辑）"
+            headerText: "艺人/厂牌：\(album.creator)\(album.licenseURL.map { "\n授权：\($0)" } ?? "")\n来源：Internet Archive（\(ArchiveService.collectionName(album.collection))，免费专辑）"
         ) {
             try await ArchiveService.albumTracks(album)
         }
