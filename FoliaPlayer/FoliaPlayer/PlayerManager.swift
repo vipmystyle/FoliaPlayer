@@ -1199,6 +1199,15 @@ final class PlayerManager: NSObject, ObservableObject {
     private func loadLyrics(for track: Track) {
         lyrics = []
         lyricsTask?.cancel()
+        // 本地文件内嵌 SYLT 逐字歌词优先（逐字时间轴优于行级 .lrc）；
+        // 无 SYLT 或解析不出逐字行时保持原有 .lrc / 网络逻辑不变。
+        if let url = track.playbackURL, track.localFileName != nil {
+            let lines = EmbeddedLyricsParser.syltLines(fileURL: url)
+            if !lines.isEmpty {
+                lyrics = lines
+                return
+            }
+        }
         if let name = track.lyricsFileName,
            let text = LibraryStore.readLyricsText(fileName: name) {
             let lines = LyricsParser.parse(text)

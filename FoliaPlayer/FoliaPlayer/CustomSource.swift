@@ -438,7 +438,9 @@ enum CustomSourceService {
     /// 时长：秒；数值过大（>2 小时）按毫秒处理；"04:29" 形式也支持。
     private static func parseDurationValue(_ value: Any?) -> Double? {
         guard let seconds = FreeSourceHTTP.parseDuration(value) else { return nil }
-        return seconds > 7200 ? seconds / 1000.0 : seconds
+        let normalized = seconds > 7200 ? seconds / 1000.0 : seconds
+        // 封顶 24 小时：异常超大时长直接丢弃，避免歌曲行渲染崩溃
+        return normalized.isFinite && normalized <= 86_400 ? normalized : nil
     }
 
     /// 音频/封面 URL 只接受 http/https：绝对地址 scheme 不在白名单

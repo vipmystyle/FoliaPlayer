@@ -122,7 +122,7 @@ struct LyricWord: Equatable {
 }
 
 struct LyricLine: Identifiable, Equatable {
-    var id: Int { Int(time * 1000) }
+    var id: Int { Int(min(max(time, 0), 86_400) * 1000) }
     var time: Double
     var text: String
     /// 行结束时间（秒）。逐字格式（YRC/KRC/QRC）行头带时长时填；
@@ -148,6 +148,8 @@ enum LyricsTheme: String, CaseIterable {
 
 func formatTime(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
-    let total = Int(seconds)
+    // 封顶 24 小时：自定义音源等外部数据可能给出天文数字时长，
+    // 直接 Int(seconds) 会溢出崩溃（v1.6.0 再审计发现的崩溃点）
+    let total = Int(min(seconds, 86_400))
     return String(format: "%d:%02d", total / 60, total % 60)
 }

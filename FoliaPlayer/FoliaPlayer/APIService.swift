@@ -154,7 +154,7 @@ enum APIService {
         if let resolveKey = track.resolveKey, !resolveKey.isEmpty {
             return resolveKey
         }
-        return "\(track.title)|\(track.artist)|\(Int((track.duration ?? 0).rounded()))"
+        return "\(track.title)|\(track.artist)|\(Int(min(max(track.duration ?? 0, 0), 86_400).rounded()))"
     }
 
     private static func cachedLyrics(forKey key: String) -> [LyricLine]? {
@@ -397,7 +397,7 @@ enum APIService {
                                    omittingEmptySubsequences: false).map(String.init)
         guard let hash = fields.first, !hash.isEmpty else { return nil }
         let albumAudioID = fields.count > 4 ? fields[4] : ""
-        let durationMs = Int(((duration ?? 0) * 1000).rounded())
+        let durationMs = Int((min(max(duration ?? 0, 0), 86_400) * 1000).rounded())
 
         var searchComponents = URLComponents(string: "https://krcs.kugou.com/search")!
         searchComponents.queryItems = [
@@ -480,7 +480,7 @@ enum APIService {
             queryItems.append(URLQueryItem(name: "album_name", value: album))
         }
         if let duration = duration, duration > 0 {
-            queryItems.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded()))))
+            queryItems.append(URLQueryItem(name: "duration", value: String(Int(min(duration, 86_400).rounded()))))
         }
         components.queryItems = queryItems
         if let url = components.url,
