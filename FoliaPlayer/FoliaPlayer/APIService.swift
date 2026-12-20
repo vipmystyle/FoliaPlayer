@@ -202,7 +202,14 @@ enum APIService {
         }
         var lines: [LyricLine] = []
         var definitive = false
-        if let platformResult = await fetchPlatformLyrics(for: track),
+        // 5sing 只有无时间轴的静态歌词（且常为空，如《你是我今生
+        // 最爱的人》dynamicWords 为空）：先跨源匹配带时间轴的
+        // 同步歌词，匹配不到再用 5sing 静态歌词兜底。
+        if track.resolveKey?.hasPrefix("fivesing:") == true,
+           let matched = await fetchMatchedNetEaseLyrics(for: track),
+           !matched.isEmpty {
+            lines = matched
+        } else if let platformResult = await fetchPlatformLyrics(for: track),
            !platformResult.lines.isEmpty {
             lines = platformResult.lines
             definitive = platformResult.definitive
@@ -463,6 +470,9 @@ enum APIService {
             }
         }
         title = title.replacingOccurrences(of: "_", with: " ")
+        for bracket in ["《", "》", "〈", "〉", "「", "」"] {
+            title = title.replacingOccurrences(of: bracket, with: "")
+        }
         // 去掉成对括号段：(...)（...）[...]【...】
         let pairs: [(Character, Character)] = [
             ("(", ")"), ("（", "）"), ("[", "]"), ("【", "】")
@@ -585,8 +595,10 @@ enum APIService {
                 if let duration = track.duration, duration > 0,
                    let dt = song.dt, dt > 0 {
                     let diff = abs(Double(dt) / 1000.0 - duration)
-                    if diff > 25 {
-                        // 时长差太多多半是别的版本，歌词会对不上
+                    if diff > 45 {
+                        // 时长差太多多半是别的版本，歌词会对不上。
+                        // 45 秒内放行：翻唱/伴奏版（如 5sing）与原唱
+                        // 时长常差几十秒，歌词仍是同一首。
                         continue
                     }
                     score += max(0, 25 - Int(diff))
